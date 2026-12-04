@@ -10,7 +10,7 @@
     <ApplicationIcon>assets\TrackpadSwitch.ico</ApplicationIcon>
     <AssemblyName>TrackpadSwitch</AssemblyName>
     <RootNamespace>TrackpadSwitch</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Product>Trackpad Switch</Product>
     <Description>Your Magic Trackpad follows your KVM switch over Bluetooth.</Description>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

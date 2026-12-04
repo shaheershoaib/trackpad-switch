@@ -61,8 +61,13 @@ fi
 # An HHKB with the bt_follow firmware goes to the other computer when this Mac drops it. If it comes back while the KVM
 # is away (say the other computer was asleep), send it again, but not forever. blueutil can't drop a single Bluetooth LE
 # device (--disconnect hangs), so Bluetooth is turned off for a moment and every device here disconnects.
-if [ "$here" = 0 ] && [ $present = 0 ] && [ "$drops" -gt 0 ] && [ "$now" -ge "$nextdrop" ] \
-   && [ "$(blue --is-connected "$KEYBOARD")" = 1 ]; then
+kbhere=0; waiting=0
+if [ "$here" = 0 ] && [ $present = 0 ] && [ "$drops" -gt 0 ]; then
+  waiting=1; [ "$(blue --is-connected "$KEYBOARD")" = 1 ] && kbhere=1
+fi
+# It can get here a little before this Mac sees the KVM, so a keyboard that just arrived gets 8 s first.
+[ $waiting = 1 ] && [ $kbhere = 0 ] && nextdrop=$((now + 8))
+if [ $kbhere = 1 ] && [ "$now" -ge "$nextdrop" ]; then
   drops=$((drops - 1))
   # The trackpad's release only finishes once its connection has closed; a restart before that undoes it.
   for _ in 1 2 3 4 5 6; do [ "$(blue --is-connected "$TRACKPAD")" = 1 ] || break; sleep 0.5; done; sleep 0.5

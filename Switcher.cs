@@ -125,7 +125,10 @@ internal sealed class Switcher(Config config)
                 }
 
                 // Also if it comes back later, e.g. because the other computer was asleep; but not forever.
-                if (automatic && !here && !present && drops > 0 && now >= nextDrop && Keyboard.ConnectedHere)
+                bool away = automatic && !here && !present && drops > 0, keyboardHere = away && Keyboard.ConnectedHere;
+                // It can get here a little before this PC sees the KVM, so a keyboard that just arrived gets 8 s first.
+                if (away && !keyboardHere) nextDrop = now + 8;
+                if (keyboardHere && now >= nextDrop)
                 {
                     drops--;
                     var sw = Stopwatch.StartNew();

@@ -82,6 +82,8 @@ setstate nextdrop 0; tick 1
 check "keyboard back later: sends it again"     '[ ! -f "$SIM/kb" ]'
 touch "$SIM/kb"; setstate nextdrop 0; tick 1; touch "$SIM/kb"; setstate nextdrop 0; tick 1
 check "keyboard: at most 3 times per departure" '[ -f "$SIM/kb" ] && [ $(grep -c "keyboard sent" "$D/log.txt") = 3 ]'
+touch "$SIM/kvm"; rm -f "$SIM/kb"; tick 1; setstate cabled 0; rm "$SIM/kvm"; tick 3; touch "$SIM/kb"; : > "$SIM/calls"; tick 1
+check "keyboard arrives before the KVM: kept"   '[ -f "$SIM/kb" ] && ! grep -q -- "^-p 0" "$SIM/calls"'
 touch "$SIM/kvm" "$SIM/kbcable"; tick 1; rm "$SIM/kvm" "$SIM/kbcable"; : > "$SIM/calls"; tick 2
 check "keyboard on its cable: left alone"       '! grep -q -- "^-p 0" "$SIM/calls"'
 
