@@ -4,28 +4,67 @@ namespace TrackpadSwitch;
 
 internal static class Program
 {
-    // No arguments: the tray app that follows the KVM. For testing (pipe the output to see it):
-    //   TrackpadSwitch scan              list Bluetooth devices: known ones, and any discoverable right now
-    //   TrackpadSwitch pair [seconds]    wait for a trackpad to become discoverable, then pair it
-    //   TrackpadSwitch unpair            forget the trackpad on this PC
-    // Only ever pairs or removes a device whose name contains "trackpad".
     [STAThread]
     static int Main(string[] args)
     {
-        if (args.Length > 0) return Command(args);
-
-        using var mutex = new Mutex(true, @"Local\TrackpadSwitch", out bool first);
-        if (!first) return 0; // already running
         ApplicationConfiguration.Initialize();
-        Application.Run(new TrayApp());
+        if (args.Length > 0)
+        {
+            if (args[0] != "--uninstall") return Command(args);
+            if (MessageBox.Show("Remove Trackpad Switch from this PC?", "Trackpad Switch", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
+                Installer.Uninstall();
+            return 0;
+        }
+
+        var config = Config.Load();
+        if (!Installer.IsRunningInstalled) return InstallAndStart(config);
+
+        using var mutex = new Mutex(true, Installer.MutexName, out bool first);
+        if (!first) // already running: show its setup window
+        {
+            using var show = new EventWaitHandle(false, EventResetMode.AutoReset, Installer.ShowSetupEvent);
+            show.Set();
+            return 0;
+        }
+        Application.Run(new TrayApp(config));
         return 0;
     }
 
+    /// <summary>Started from a download: set up if needed, install a copy (or upgrade the one that's there), and start it.</summary>
+    static int InstallAndStart(Config config)
+    {
+        bool start = Installer.StartsAtSignIn;
+        if (!config.Complete)
+        {
+            using var setup = new SetupForm(config, installing: true);
+            if (setup.ShowDialog() != DialogResult.OK) return 0;
+            start = setup.StartAtSignIn;
+        }
+        try
+        {
+            Installer.StopRunning();
+            Installer.Install();
+            Installer.StartsAtSignIn = start;
+            Process.Start(new ProcessStartInfo(Installer.InstalledExe) { UseShellExecute = true });
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Trackpad Switch couldn't be installed:\n\n" + ex.Message, "Trackpad Switch", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    // For testing (pipe the output to see it):
+    //   TrackpadSwitch scan              list Bluetooth devices: known ones, and any discoverable right now
+    //   TrackpadSwitch pair [seconds]    wait for a trackpad to become discoverable, then pair it
+    //   TrackpadSwitch unpair            forget the trackpad on this PC
+    //   TrackpadSwitch test              check the KVM detection and the Mac command
+    //   TrackpadSwitch preview <png>     save a picture of the setup window
     static int Command(string[] args)
     {
         var clock = Stopwatch.StartNew();
         void Say(string s) => Console.WriteLine($"[{clock.Elapsed.TotalSeconds,6:F1}s] {s}");
-        static bool IsTrackpad(BtDevice d) => d.Name.Contains("trackpad", StringComparison.OrdinalIgnoreCase);
         try
         {
             switch (args[0].ToLowerInvariant())
@@ -41,13 +80,8 @@ internal static class Program
                     Say($"looking for a trackpad for up to {seconds} s");
                     while (clock.Elapsed.TotalSeconds < seconds)
                     {
-                        var found = Bluetooth.Find(inquiry: true).Where(IsTrackpad).ToList();
-                        if (found.Count > 1)
-                        {
-                            Say("more than one trackpad found, so not pairing any of them:");
-                            foreach (var d in found) Say("  " + d);
-                            return 2;
-                        }
+                        var found = Bluetooth.Find(inquiry: true).Where(d => d.IsTrackpad).ToList();
+                        if (found.Count > 1) { Say("more than one trackpad found, so not pairing any of them"); return 2; }
                         if (found.Count == 1)
                         {
                             Say("found " + found[0]);
@@ -63,22 +97,72 @@ internal static class Program
 
                 case "unpair":
                 {
-                    var known = Bluetooth.Find(inquiry: false).Where(d => IsTrackpad(d) && d.Authenticated).ToList();
+                    var known = Bluetooth.Find(inquiry: false).Where(d => d.IsTrackpad && d.Authenticated).ToList();
                     if (known.Count != 1) { Say(known.Count == 0 ? "no trackpad is paired here" : "more than one trackpad is paired; not removing any"); return 1; }
                     Bluetooth.Remove(known[0]);
                     Say("removed " + known[0]);
                     return 0;
                 }
 
+                case "test":
+                    return SelfTest.Run();
+
+                case "preview":
+                {
+                    using var form = new SetupForm(Config.Load(), installing: true) { StartPosition = FormStartPosition.Manual, Location = new Point(-20000, -20000), ShowInTaskbar = false };
+                    form.Show();
+                    Application.DoEvents();
+                    using var bmp = new Bitmap(form.Width, form.Height);
+                    form.DrawToBitmap(bmp, new Rectangle(Point.Empty, form.Size));
+                    bmp.Save(args[1]);
+                    return 0;
+                }
+
                 default:
-                    Say("commands: scan | pair [seconds] | unpair");
+                    Say("commands: scan | pair [seconds] | unpair | test | preview <png>");
                     return 64;
             }
         }
         catch (Exception ex)
         {
-            Say("failed: " + ex.Message);
+            Say("failed: " + ex);
             return 1;
         }
+    }
+}
+
+/// <summary>Checks that don't touch Bluetooth or any device.</summary>
+internal static class SelfTest
+{
+    public static int Run()
+    {
+        int failed = 0;
+        void Check(string what, bool ok) { Console.WriteLine((ok ? "ok    " : "FAIL  ") + what); if (!ok) failed++; }
+
+        // Made-up setup: everything but the mouse is plugged into the KVM.
+        const string dock = "VID_17E9&PID_600B", hub = "VID_05E3&PID_0610", keyboard = "VID_04FE&PID_0021", mouse = "VID_1532&PID_00E6", trackpad = "VID_05AC&PID_0324";
+        string Name(string id) => id == hub ? "USB2.0 Hub" : id == keyboard ? "Keyboard" : "Device";
+        HashSet<string> all = new() { dock, hub, keyboard, mouse, trackpad }, away = new() { mouse };
+
+        var d = new KvmDetector(all);
+        d.Update(all, 0, Name);
+        Check("waits while nothing changes", d.State == KvmDetector.Step.SwitchAway);
+        d.Update(away, 3, Name);
+        Check("notices the KVM leaving", d.State == KvmDetector.Step.SwitchBack);
+        d.Update(new() { mouse, hub }, 20, Name);
+        Check("notices it coming back", d.State == KvmDetector.Step.Settling);
+        d.Update(all, 22, Name);
+        Check("waits for slow devices", d.State == KvmDetector.Step.Settling);
+        d.Update(all, 26, Name);
+        Check("prefers the dock, hub last", d.State == KvmDetector.Step.Done && d.Moved.SequenceEqual(new[] { dock, keyboard, hub }));
+        Check("ignores what stayed, and the trackpad itself", !d.Moved.Contains(mouse) && !d.Moved.Contains(trackpad));
+
+        Check("Mac command carries both values", SetupForm.MacCommand("AA:BB:CC:DD:EE:FF", dock).EndsWith(" trackpad-switch aa-bb-cc-dd-ee-ff 17e9:600b"));
+        Check("lists USB devices", Usb.Connected().All(id => id.StartsWith("VID_"))); // a build server may have none
+        Check("a made-up device isn't present", !Usb.Present(@"USB\VID_FFFF&PID_FFFF") && !Usb.Present(""));
+        Check("a Magic Trackpad is recognised by class", new BtDevice(1, "Renamed", 0x002594, false, false, false).IsTrackpad);
+        Check("a game controller isn't a trackpad", !new BtDevice(1, "DualSense", 0x002508, false, false, false).IsTrackpad);
+        Console.WriteLine(failed + " failed");
+        return failed;
     }
 }

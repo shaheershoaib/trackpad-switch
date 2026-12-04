@@ -7,6 +7,9 @@ internal sealed record BtDevice(ulong Address, string Name, uint Class, bool Con
 {
     public string AddressText => string.Join(":", Enumerable.Range(0, 6).Select(i => ((Address >> (8 * (5 - i))) & 0xFF).ToString("X2")));
 
+    /// <summary>By name, or (for renamed and localized ones) by the Bluetooth class a Magic Trackpad reports.</summary>
+    public bool IsTrackpad => Name.Contains("trackpad", StringComparison.OrdinalIgnoreCase) || (Class & 0x1FFC) == 0x0594;
+
     public override string ToString() =>
         $"{AddressText}  \"{Name}\"  class=0x{Class:X6}  connected={Connected} remembered={Remembered} paired={Authenticated}";
 }

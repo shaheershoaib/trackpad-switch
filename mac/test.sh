@@ -1,14 +1,17 @@
 #!/bin/bash
 # Tests the switching logic with stand-ins for ioreg and blueutil, in a temporary folder. Changes nothing on this computer.
-INSTALL="$(cd "$(dirname "$0")" && pwd)/install-trackpad-switch.sh"
+INSTALL="$(cd "$(dirname "$0")" && pwd)/install.sh"
 T=$(mktemp -d); export HOME="$T/home"; export SIM="$T/sim"
 D="$HOME/Library/Application Support/TrackpadSwitch"; mkdir -p "$D" "$T/bin" "$SIM"
 bash "$INSTALL" write-tick "$D/tick.sh"
 cat > "$T/bin/ioreg" <<'E'
 #!/bin/bash
-echo '  | |   "idVendor" = 1452'
-[ -f "$SIM/kvm" ] && echo '  | |   "idVendor" = 6121'
-[ -f "$SIM/cable" ] && echo '  | |   "idProduct" = 804'
+device() { printf '  | +-o %s  <class IOUSBHostDevice>\n  | |   "idProduct" = %s\n  | |   "idVendor" = %s\n' "$1" "$2" "$3"; }
+device "Apple keyboard" 1 1452
+device "Same vendor, other product" 999 6121
+device "Other vendor, same product" 24587 1234
+[ -f "$SIM/kvm" ] && device "Dock" 24587 6121
+[ -f "$SIM/cable" ] && device "Magic Trackpad" 804 1452
 exit 0
 E
 cat > "$T/bin/blueutil" <<'E'
@@ -22,7 +25,7 @@ case "$1" in
 esac
 E
 chmod +x "$T/bin/"*; export PATH="$T/bin:$PATH"
-printf 'TRACKPAD="aa-bb-cc-dd-ee-ff"\nKVM_VENDOR=6121\nBLUEUTIL="%s"\n' "$T/bin/blueutil" > "$D/config"
+printf 'TRACKPAD="aa-bb-cc-dd-ee-ff"\nKVM_VENDOR=6121\nKVM_PRODUCT=24587\nBLUEUTIL="%s"\n' "$T/bin/blueutil" > "$D/config"
 tick() { for _ in $(seq "$1"); do "$D/tick.sh"; done; }
 setstate() { perl -pi -e "s/^$1=.*/$1=$2/" "$D/state"; }
 fails=0
@@ -52,6 +55,14 @@ check "just woke from sleep: doesn't let go"    '[ -f "$SIM/connected" ]'
 touch "$SIM/kvm"; tick 1; setstate grace 0; rm "$SIM/kvm"; tick 2
 touch "$SIM/kvm" "$SIM/cable"; : > "$SIM/calls"; tick 2
 check "trackpad on a cable: doesn't pair"       '! grep -q -- "--pair" "$SIM/calls"'
+
+# The installer's own argument checks, with "uname" pretending this is a Mac and Homebrew out of reach.
+printf '#!/bin/bash\necho Darwin\n' > "$T/bin/uname"; chmod +x "$T/bin/uname"
+check "installer rejects a bad address"         '! bash "$INSTALL" nonsense 17e9:600b > "$T/out" && grep -q Expected "$T/out"'
+check "installer rejects a bad USB device"      '! bash "$INSTALL" aa-bb-cc-dd-ee-ff dock > "$T/out" && grep -q Expected "$T/out"'
+rm "$D/config"
+check "installer without settings explains itself" '! bash "$INSTALL" > "$T/out" && grep -q "on the PC first" "$T/out"'
+check "works when piped through bash -c"        '! bash -c "$(cat "$INSTALL")" trackpad-switch nonsense 17e9:600b > "$T/out" && grep -q Expected "$T/out"'
 
 [ $fails = 0 ] || { echo "--- log"; cat "$D/log.txt"; }
 echo "$fails failed"

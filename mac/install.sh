@@ -1,14 +1,14 @@
 #!/bin/bash
-# Trackpad Switch for Mac: the trackpad follows the KVM (the PC runs the matching TrackpadSwitch.exe).
+# Trackpad Switch for Mac: your Magic Trackpad follows your KVM switch over Bluetooth.
 #
-#   Install or update:  bash install-trackpad-switch.sh
-#   Remove:             bash install-trackpad-switch.sh uninstall
+#   Install:  use the command shown by Trackpad Switch on the PC, or
+#             bash install.sh <trackpad's Bluetooth address> <USB vendor:product of something the KVM moves>
+#             e.g. bash install.sh aa-bb-cc-dd-ee-ff 17e9:600b
+#   Update:   bash install.sh             (keeps your settings)
+#   Remove:   bash install.sh uninstall
 #
 # It installs a small background app (so macOS can ask you for Bluetooth access), which checks about once a second
 # whether the KVM is on this Mac. When the KVM arrives it pairs the trackpad here; when it leaves, it lets it go.
-
-TRACKPAD="aa-bb-cc-dd-ee-ff"   # your Magic Trackpad
-KVM_VENDOR=6121                # 0x17E9: the Plugable (DisplayLink) dock, which the KVM moves between the computers
 
 LABEL="local.trackpadswitch"
 DIR="$HOME/Library/Application Support/TrackpadSwitch"
@@ -20,7 +20,7 @@ cat > "$1" <<'TICK'
 #!/bin/bash
 # Called about once a second by Trackpad Switch.app.
 DIR="$HOME/Library/Application Support/TrackpadSwitch"
-. "$DIR/config"   # TRACKPAD, KVM_VENDOR, BLUEUTIL
+. "$DIR/config"   # TRACKPAD, KVM_VENDOR, KVM_PRODUCT, BLUEUTIL
 here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0
 [ -f "$DIR/state" ] && . "$DIR/state"
 now=$(date +%s)
@@ -30,8 +30,16 @@ blue() { perl -e 'alarm shift; exec @ARGV' 15 "$BLUEUTIL" "$@" 2>> "$DIR/log.txt
 connected() { [ "$(blue --is-connected "$TRACKPAD")" = 1 ]; }
 
 usb=$(ioreg -p IOUSB -l -w0)
-present=0; echo "$usb" | grep -q "\"idVendor\" = $KVM_VENDOR\$" && present=1
-cable=0;   echo "$usb" | grep -q '"idProduct" = 804$' && cable=1        # trackpad plugged in by cable
+has_usb() {   # vendor and product of one connected device; an empty product matches any
+  echo "$usb" | awk -v v="$1" -v p="$2" '
+    /\+-o / { a = ""; b = "" }
+    /"idVendor" = / { a = $NF }
+    /"idProduct" = / { b = $NF }
+    a == v && (p == "" || b == p) { found = 1 }
+    END { exit !found }'
+}
+present=0; has_usb "$KVM_VENDOR" "$KVM_PRODUCT" && present=1
+cable=0; { has_usb 1452 804 || has_usb 1452 613; } && cable=1   # Magic Trackpad plugged in by cable (USB-C or Lightning)
 
 # A long gap means the Mac just woke up: USB devices come back one by one, so don't let go of the trackpad yet.
 [ "$last" -gt 0 ] && [ $((now - last)) -gt 8 ] && grace=$((now + 15))
@@ -48,7 +56,7 @@ else
   fi
 fi
 
-if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never chase the trackpad while the PC has the KVM
+if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never chase the trackpad while the KVM is away
   if [ $cable = 1 ]; then want=0; log "trackpad is on a cable"
   elif connected; then want=0; log "trackpad connected"
   else
@@ -59,7 +67,7 @@ if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never
     if connected; then want=0; log "trackpad connected"
     else
       tries=$((tries + 1)); log "not yet (attempt $tries, exit $code)"
-      # Retry quickly while the PC may still be letting go, then only once a minute.
+      # Retry quickly while the other computer may still be letting go, then only once a minute.
       if [ $tries -lt 20 ]; then next=0; else next=$(($(date +%s) + 60)); fi
     fi
   fi
@@ -76,7 +84,7 @@ stop_app() {
   pkill -f "Trackpad Switch.app/Contents/MacOS" 2> /dev/null
 }
 
-# For testing the logic without installing: bash install-trackpad-switch.sh write-tick <file>
+# For testing the logic without installing: bash install.sh write-tick <file>
 if [ "$1" = write-tick ]; then write_tick "$2"; exit 0; fi
 
 if [ "$(uname)" != Darwin ]; then echo "Run this on the Mac."; exit 1; fi
@@ -87,6 +95,19 @@ if [ "$1" = uninstall ]; then
   rm -rf "$APP" "$DIR"
   echo "Trackpad Switch was removed."
   exit 0
+fi
+
+TRACKPAD=""; KVM_VENDOR=""; KVM_PRODUCT=""
+[ -f "$DIR/config" ] && . "$DIR/config"
+if [ $# -gt 0 ]; then
+  address='^([0-9a-fA-F]{2}[-:]){5}[0-9a-fA-F]{2}$'; usb_id='^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$'
+  if ! [[ "$1" =~ $address && "$2" =~ $usb_id ]]; then
+    echo "Expected a Bluetooth address and a USB vendor:product, e.g. aa-bb-cc-dd-ee-ff 17e9:600b"; exit 64
+  fi
+  TRACKPAD="$1"; KVM_VENDOR=$((16#${2%%:*})); KVM_PRODUCT=$((16#${2##*:}))
+fi
+if [ -z "$TRACKPAD" ] || [ -z "$KVM_VENDOR" ]; then
+  echo "Run Trackpad Switch on the PC first: its setup window shows the command to paste here."; exit 64
 fi
 
 BLUEUTIL=""
@@ -102,11 +123,12 @@ fi
 
 stop_app
 mkdir -p "$DIR" "$HOME/Applications" "$HOME/Library/LaunchAgents"
-printf 'TRACKPAD="%s"\nKVM_VENDOR=%s\nBLUEUTIL="%s"\n' "$TRACKPAD" "$KVM_VENDOR" "$BLUEUTIL" > "$DIR/config"
+printf 'TRACKPAD="%s"\nKVM_VENDOR=%s\nKVM_PRODUCT=%s\nBLUEUTIL="%s"\n' "$TRACKPAD" "$KVM_VENDOR" "$KVM_PRODUCT" "$BLUEUTIL" > "$DIR/config"
 rm -f "$DIR/state"
 write_tick "$DIR/tick.sh"
 
-rm -rf "$APP"
+# An update keeps the background app as it is, so macOS doesn't ask for Bluetooth access again.
+if [ ! -d "$APP" ]; then
 osacompile -s -o "$APP" \
   -e 'on idle' \
   -e 'try' \
@@ -119,7 +141,8 @@ plutil -replace CFBundleIdentifier -string "$LABEL" "$PLIST"
 plutil -replace LSUIElement -bool true "$PLIST"
 plutil -replace NSBluetoothAlwaysUsageDescription -string "Connects your trackpad to this Mac when the KVM switches to it." "$PLIST"
 xattr -cr "$APP"
-codesign --force --sign - "$APP" || { echo "Couldn't sign the background app."; exit 1; }
+codesign --force --sign - "$APP" || { echo "Couldn't sign the background app."; rm -rf "$APP"; exit 1; }
+fi
 
 cat > "$AGENT" <<PLIST_END
 <?xml version="1.0" encoding="UTF-8"?>

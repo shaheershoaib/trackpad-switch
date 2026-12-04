@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TrackpadSwitch;
 
@@ -29,10 +29,12 @@ internal sealed class Config
 {
     /// <summary>The trackpad's Bluetooth address (found automatically the first time it's paired here).</summary>
     public string Trackpad { get; set; } = "";
-    /// <summary>A USB device the KVM moves between the computers: the Plugable dock that drives the side monitors.</summary>
-    public string KvmDevice { get; set; } = @"USB\VID_17E9&PID_600B";
+    /// <summary>A USB device the KVM moves between the computers (found in setup), e.g. USB\VID_17E9&amp;PID_600B.</summary>
+    public string KvmDevice { get; set; } = "";
 
-    public ulong Address => Trackpad.Length == 0 ? 0 : Convert.ToUInt64(Trackpad.Replace(":", ""), 16);
+    [JsonIgnore] public bool Complete => Trackpad.Length > 0 && KvmDevice.Length > 0;
+
+    [JsonIgnore] public ulong Address => Trackpad.Length == 0 ? 0 : Convert.ToUInt64(Trackpad.Replace(":", ""), 16);
 
     static string FilePath => Path.Combine(Log.Dir, "config.json");
 
@@ -43,7 +45,7 @@ internal sealed class Config
         catch (Exception ex) { Log.Write("config: " + ex.Message); }
         if (c.Trackpad.Length == 0)
         {
-            var paired = Bluetooth.Find(inquiry: false).Where(d => d.Authenticated && d.Name.Contains("trackpad", StringComparison.OrdinalIgnoreCase)).ToList();
+            var paired = Bluetooth.Find(inquiry: false).Where(d => d.Authenticated && d.IsTrackpad).ToList();
             if (paired.Count == 1) { c.Trackpad = paired[0].AddressText; c.Save(); }
         }
         return c;
@@ -56,24 +58,9 @@ internal sealed class Config
     }
 }
 
-internal static class Usb
-{
-    /// <summary>Is a USB device with this ID prefix (USB\VID_xxxx&amp;PID_xxxx) connected right now?</summary>
-    public static bool Present(string id)
-    {
-        const int Enumerator = 0x1, PresentOnly = 0x100;
-        if (CM_Get_Device_ID_List_SizeW(out int len, id, Enumerator | PresentOnly) != 0 || len <= 1) return false;
-        var buf = new char[len];
-        return CM_Get_Device_ID_ListW(id, buf, len, Enumerator | PresentOnly) == 0 && buf[0] != '\0';
-    }
-
-    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_ID_List_SizeW(out int len, string filter, int flags);
-    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_ID_ListW(string filter, [Out] char[] buf, int len, int flags);
-}
-
 /// <summary>
 /// Follows the KVM: when it's on this PC the trackpad is paired here; when it leaves, the trackpad is released so the
-/// Mac can take it (a Magic Trackpad only remembers one computer, so each swap is a fresh pairing, about 5 s).
+/// other one can take it (a Magic Trackpad only remembers one computer, so each swap is a fresh pairing, about 5 s).
 /// </summary>
 internal sealed class Switcher(Config config)
 {
@@ -138,7 +125,7 @@ internal sealed class Switcher(Config config)
                 {
                     bool ok = Connect();
                     if (ok) manual = false;
-                    // Retry quickly while the Mac may still be letting go, then less and less often.
+                    // Retry quickly while the other computer may still be letting go, then less and less often.
                     double t = clock.Elapsed.TotalSeconds, waited = t - arrivedAt;
                     nextTry = t + (ok ? 5 : waited < 90 ? 0.5 : waited < 900 ? 10 : 60);
                     if (!ok && waited > 25) SetStatus("Trackpad not found: turn it off and on");
@@ -153,7 +140,7 @@ internal sealed class Switcher(Config config)
     bool Connect()
     {
         if (config.Address == 0) { SetStatus("No trackpad set up"); return true; }
-        if (Usb.Present(@"USB\VID_05AC&PID_0324")) { SetStatus("Trackpad connected by cable"); return true; }
+        if (Usb.TrackpadOnCable) { SetStatus("Trackpad connected by cable"); return true; }
         if (Bluetooth.Get(config.Address) is { Authenticated: true }) { SetStatus("Trackpad connected to this PC"); return true; }
 
         if (!Status.StartsWith("Trackpad not found")) SetStatus("Connecting the trackpad…");
