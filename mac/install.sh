@@ -20,8 +20,8 @@ cat > "$1" <<'TICK'
 #!/bin/bash
 # Called about once a second by Trackpad Switch.app.
 DIR="$HOME/Library/Application Support/TrackpadSwitch"
-. "$DIR/config"   # TRACKPAD, KVM_VENDOR, KVM_PRODUCT, BLUEUTIL
-here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0
+. "$DIR/config"   # TRACKPAD, KVM_VENDOR, KVM_PRODUCT, BLUEUTIL, and KEYBOARD if there is an HHKB
+here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0; cabled=0; drops=0; nextdrop=0
 [ -f "$DIR/state" ] && . "$DIR/state"
 now=$(date +%s)
 
@@ -40,6 +40,7 @@ has_usb() {   # vendor and product of one connected device; an empty product mat
 }
 present=0; has_usb "$KVM_VENDOR" "$KVM_PRODUCT" && present=1
 cable=0; { has_usb 1452 804 || has_usb 1452 613; } && cable=1   # Magic Trackpad plugged in by cable (USB-C or Lightning)
+[ $present = 1 ] && has_usb 51966 16404 && cabled=$now           # HHKB on its cable (cafe:4014): it moves with the KVM
 
 # A long gap means the Mac just woke up: USB devices come back one by one, so don't let go of the trackpad yet.
 [ "$last" -gt 0 ] && [ $((now - last)) -gt 8 ] && grace=$((now + 15))
@@ -53,7 +54,23 @@ else
   if [ "$here" = 1 ] && [ $away -ge 2 ] && [ "$now" -ge "$grace" ]; then
     here=0; want=0; log "KVM left"
     blue --unpair "$TRACKPAD"; log "trackpad released (exit $?)"
+    drops=0; [ -n "$KEYBOARD" ] && [ $((now - cabled)) -ge 10 ] && drops=3; nextdrop=0
   fi
+fi
+
+# An HHKB with the bt_follow firmware goes to the other computer when this Mac drops it. If it comes back while the KVM
+# is away (say the other computer was asleep), send it again, but not forever. blueutil can't drop a single Bluetooth LE
+# device (--disconnect hangs), so Bluetooth is turned off for a moment and every device here disconnects.
+if [ "$here" = 0 ] && [ $present = 0 ] && [ "$drops" -gt 0 ] && [ "$now" -ge "$nextdrop" ] \
+   && [ "$(blue --is-connected "$KEYBOARD")" = 1 ]; then
+  drops=$((drops - 1))
+  # The trackpad's release only finishes once its connection has closed; a restart before that undoes it.
+  for _ in 1 2 3 4 5 6; do [ "$(blue --is-connected "$TRACKPAD")" = 1 ] || break; sleep 0.5; done; sleep 0.5
+  blue -p 0; sleep 1
+  for _ in 1 2 3 4 5; do blue -p 1; [ "$(blue -p)" = 1 ] && break; sleep 1; done   # never leave Bluetooth off
+  blue --unpair "$TRACKPAD" > /dev/null 2>&1   # and if the restart brought the trackpad back anyway, let it go again
+  log "keyboard sent to the other computer (Bluetooth on: $(blue -p))"
+  nextdrop=$(($(date +%s) + 8))
 fi
 
 if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never chase the trackpad while the KVM is away
@@ -73,8 +90,8 @@ if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never
   fi
 fi
 
-printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\n' \
-  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" > "$DIR/state"
+printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\ncabled=%s\ndrops=%s\nnextdrop=%s\n' \
+  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" "$cabled" "$drops" "$nextdrop" > "$DIR/state"
 TICK
 chmod +x "$1"
 }
@@ -97,7 +114,7 @@ if [ "$1" = uninstall ]; then
   exit 0
 fi
 
-TRACKPAD=""; KVM_VENDOR=""; KVM_PRODUCT=""
+TRACKPAD=""; KVM_VENDOR=""; KVM_PRODUCT=""; KEYBOARD=""
 [ -f "$DIR/config" ] && . "$DIR/config"
 if [ $# -gt 0 ]; then
   address='^([0-9a-fA-F]{2}[-:]){5}[0-9a-fA-F]{2}$'; usb_id='^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$'
@@ -123,7 +140,11 @@ fi
 
 stop_app
 mkdir -p "$DIR" "$HOME/Applications" "$HOME/Library/LaunchAgents"
-printf 'TRACKPAD="%s"\nKVM_VENDOR=%s\nKVM_PRODUCT=%s\nBLUEUTIL="%s"\n' "$TRACKPAD" "$KVM_VENDOR" "$KVM_PRODUCT" "$BLUEUTIL" > "$DIR/config"
+# An HHKB paired with this Mac (bt_follow firmware) is sent to the other computer when the KVM leaves.
+[ -z "$KEYBOARD" ] && KEYBOARD=$(system_profiler SPBluetoothDataType 2> /dev/null \
+  | awk '/^ +HHKB.*:$/ { f = 1; next } f && /Address:/ { print tolower($2); exit }' | tr : -)
+printf 'TRACKPAD="%s"\nKVM_VENDOR=%s\nKVM_PRODUCT=%s\nKEYBOARD="%s"\nBLUEUTIL="%s"\n' \
+  "$TRACKPAD" "$KVM_VENDOR" "$KVM_PRODUCT" "$KEYBOARD" "$BLUEUTIL" > "$DIR/config"
 rm -f "$DIR/state"
 write_tick "$DIR/tick.sh"
 

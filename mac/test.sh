@@ -12,14 +12,27 @@ device "Same vendor, other product" 999 6121
 device "Other vendor, same product" 24587 1234
 [ -f "$SIM/kvm" ] && device "Dock" 24587 6121
 [ -f "$SIM/cable" ] && device "Magic Trackpad" 804 1452
+[ -f "$SIM/kbcable" ] && device "HHKB" 16404 51966
 exit 0
 E
 cat > "$T/bin/blueutil" <<'E'
 #!/bin/bash
 echo "$*" >> "$SIM/calls"
+if [ "$1" = -p ]; then   # Bluetooth power: turning it off drops the keyboard; "power-stuck" makes one "on" fail
+  # Like macOS, a restart that cuts off an unpair still in progress keeps the link key, and the trackpad comes back.
+  case "$2" in
+    0) rm -f "$SIM/power-on" "$SIM/kb"; [ -f "$SIM/unpairing" ] && { rm "$SIM/unpairing"; touch "$SIM/restored"; } ;;
+    1) if [ -f "$SIM/power-stuck" ]; then rm "$SIM/power-stuck"
+       else touch "$SIM/power-on"; [ -f "$SIM/restored" ] && { rm "$SIM/restored"; touch "$SIM/connected" "$SIM/paired"; }; fi ;;
+    *) [ -f "$SIM/power-on" ] && echo 1 || echo 0 ;;
+  esac; exit 0
+fi
+if [ "$2" = 11-22-33-44-55-66 ]; then   # the keyboard
+  [ "$1" = --is-connected ] && { [ -f "$SIM/kb" ] && echo 1 || echo 0; }; exit 0
+fi
 case "$1" in
-  --is-connected) [ -f "$SIM/connected" ] && echo 1 || echo 0 ;;
-  --unpair) rm -f "$SIM/connected" "$SIM/paired" ;;
+  --is-connected) rm -f "$SIM/unpairing"; [ -f "$SIM/connected" ] && echo 1 || echo 0 ;;   # by now the unpair is done
+  --unpair) rm -f "$SIM/connected" "$SIM/paired"; touch "$SIM/unpairing" ;;
   --pair) [ -f "$SIM/pc-has-it" ] && exit 1; touch "$SIM/paired" ;;
   --connect) [ -f "$SIM/paired" ] && touch "$SIM/connected" || exit 1 ;;
 esac
@@ -55,6 +68,22 @@ check "just woke from sleep: doesn't let go"    '[ -f "$SIM/connected" ]'
 touch "$SIM/kvm"; tick 1; setstate grace 0; rm "$SIM/kvm"; tick 2
 touch "$SIM/kvm" "$SIM/cable"; : > "$SIM/calls"; tick 2
 check "trackpad on a cable: doesn't pair"       '! grep -q -- "--pair" "$SIM/calls"'
+
+# The HHKB: sent to the other computer when the KVM leaves, unless it was on its cable.
+echo 'KEYBOARD="11-22-33-44-55-66"' >> "$D/config"
+touch "$SIM/power-on" "$SIM/power-stuck"
+rm "$SIM/cable"; touch "$SIM/kb" "$SIM/connected"; tick 1; rm "$SIM/kvm"; tick 2
+check "KVM leaves: sends the keyboard away"     '[ ! -f "$SIM/kb" ]'
+check "restart doesn't bring the trackpad back" '[ ! -f "$SIM/connected" ]'
+check "Bluetooth always comes back on"          '[ -f "$SIM/power-on" ] && [ $(grep -c -- "^-p 1" "$SIM/calls") -ge 2 ]'
+touch "$SIM/kb"; tick 1
+check "keyboard back at once: waits 8 s"        '[ -f "$SIM/kb" ]'
+setstate nextdrop 0; tick 1
+check "keyboard back later: sends it again"     '[ ! -f "$SIM/kb" ]'
+touch "$SIM/kb"; setstate nextdrop 0; tick 1; touch "$SIM/kb"; setstate nextdrop 0; tick 1
+check "keyboard: at most 3 times per departure" '[ -f "$SIM/kb" ] && [ $(grep -c "keyboard sent" "$D/log.txt") = 3 ]'
+touch "$SIM/kvm" "$SIM/kbcable"; tick 1; rm "$SIM/kvm" "$SIM/kbcable"; : > "$SIM/calls"; tick 2
+check "keyboard on its cable: left alone"       '! grep -q -- "^-p 0" "$SIM/calls"'
 
 # The installer's own argument checks, with "uname" pretending this is a Mac and Homebrew out of reach.
 printf '#!/bin/bash\necho Darwin\n' > "$T/bin/uname"; chmod +x "$T/bin/uname"
