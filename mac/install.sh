@@ -44,6 +44,10 @@ cable=0; { has_usb 1452 804 || has_usb 1452 613; } && cable=1   # Magic Trackpad
 
 # A long gap means the Mac just woke up: USB devices come back one by one, so don't let go of the trackpad yet.
 [ "$last" -gt 0 ] && [ $((now - last)) -gt 8 ] && grace=$((now + 15))
+# After a restart the KVM's screens and USB devices can take minutes to appear (147 s after boot on 2026-12-04, when an
+# early release left the trackpad with no taker and it stopped answering until it was woken), so wait 3 minutes.
+boot=$(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\),.*/\1/')
+[ "$last" -gt 0 ] && [ "$last" -lt "$boot" ] && grace=$((now + 180))
 
 if [ $present = 1 ]; then
   away=0
