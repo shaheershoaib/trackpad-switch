@@ -97,7 +97,7 @@ internal sealed class Switcher(Config config)
     void Loop()
     {
         // At startup only take the trackpad if the KVM is here; never release it just because we were started.
-        bool here = KvmHere(), wantPaired = here;
+        bool here = KvmHere(), wantPaired = here, manual = false;
         Log.Write($"started; KVM is {(here ? "on this PC" : "on the other computer")}, trackpad {config.Trackpad}");
         if (!here) SetStatus("KVM is on the other computer");
         var clock = Stopwatch.StartNew();
@@ -112,8 +112,8 @@ internal sealed class Switcher(Config config)
                 if (now - lastTick > 5) graceUntil = now + 15; // just woke from sleep: USB devices come back one by one
 
                 int r = Interlocked.Exchange(ref request, 0);
-                if (r == 1) { wantPaired = true; nextTry = 0; arrivedAt = now; }
-                if (r == 2) { wantPaired = false; Release(); }
+                if (r == 1) { wantPaired = manual = true; nextTry = 0; arrivedAt = now; }
+                if (r == 2) { wantPaired = manual = false; Release(); }
 
                 bool present = KvmHere();
                 if (present) awaySince = -1;
@@ -133,9 +133,11 @@ internal sealed class Switcher(Config config)
                     if (automatic) SetStatus("KVM is on the other computer");
                 }
 
-                if (wantPaired && now >= nextTry)
+                // Not while the KVM is away (unless asked to by hand): the other computer is taking the trackpad.
+                if (wantPaired && (present || manual) && now >= nextTry)
                 {
                     bool ok = Connect();
+                    if (ok) manual = false;
                     // Retry quickly while the Mac may still be letting go, then less and less often.
                     double t = clock.Elapsed.TotalSeconds, waited = t - arrivedAt;
                     nextTry = t + (ok ? 5 : waited < 90 ? 0.5 : waited < 900 ? 10 : 60);
