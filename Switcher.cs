@@ -136,8 +136,10 @@ internal sealed class Switcher(Config config)
                 if (wantPaired && now >= nextTry)
                 {
                     bool ok = Connect();
-                    // Retry quickly while the Mac may still be letting go, then only occasionally.
-                    nextTry = clock.Elapsed.TotalSeconds + (ok ? 5 : clock.Elapsed.TotalSeconds - arrivedAt < 90 ? 0.5 : 60);
+                    // Retry quickly while the Mac may still be letting go, then less and less often.
+                    double t = clock.Elapsed.TotalSeconds, waited = t - arrivedAt;
+                    nextTry = t + (ok ? 5 : waited < 90 ? 0.5 : waited < 900 ? 10 : 60);
+                    if (!ok && waited > 25) SetStatus("Trackpad not found: turn it off and on");
                 }
             }
             catch (Exception ex) { Log.Write("error: " + ex.Message); }
@@ -152,7 +154,7 @@ internal sealed class Switcher(Config config)
         if (Usb.Present(@"USB\VID_05AC&PID_0324")) { SetStatus("Trackpad connected by cable"); return true; }
         if (Bluetooth.Get(config.Address) is { Authenticated: true }) { SetStatus("Trackpad connected to this PC"); return true; }
 
-        SetStatus("Connecting the trackpad…");
+        if (!Status.StartsWith("Trackpad not found")) SetStatus("Connecting the trackpad…");
         var sw = Stopwatch.StartNew();
         try
         {
