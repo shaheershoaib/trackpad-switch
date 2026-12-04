@@ -32,6 +32,9 @@ tick 3
 check "starts away: does nothing"               '[ ! -f "$SIM/calls" ]'
 touch "$SIM/kvm" "$SIM/pc-has-it"; tick 3
 check "KVM arrives, PC still has it: keeps trying" '[ ! -f "$SIM/connected" ] && grep -q "attempt 3" "$D/log.txt"'
+rm "$SIM/kvm"; : > "$SIM/calls"; tick 1
+check "KVM leaves mid-retry: stops trying"      '! grep -q -- "--pair" "$SIM/calls"'
+touch "$SIM/kvm"
 rm "$SIM/pc-has-it"; tick 1
 check "PC lets go: connects"                    '[ -f "$SIM/connected" ]'
 : > "$SIM/calls"; tick 3

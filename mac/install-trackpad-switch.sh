@@ -48,7 +48,7 @@ else
   fi
 fi
 
-if [ "$want" = 1 ] && [ "$now" -ge "$next" ]; then
+if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never chase the trackpad while the PC has the KVM
   if [ $cable = 1 ]; then want=0; log "trackpad is on a cable"
   elif connected; then want=0; log "trackpad connected"
   else
