@@ -88,7 +88,8 @@ internal sealed class Switcher(Config config)
         Log.Write($"started; KVM is {(here ? "on this PC" : "on the other computer")}, trackpad {config.Trackpad}");
         if (!here) SetStatus("KVM is on the other computer");
         var clock = Stopwatch.StartNew();
-        double lastTick = 0, awaySince = -1, graceUntil = 0, nextTry = 0, arrivedAt = 0;
+        double lastTick = 0, awaySince = -1, graceUntil = 0, nextTry = 0, arrivedAt = 0, cabledAt = -60, nextDrop = 0;
+        int drops = 0; // how often the keyboard may still be sent to the other computer
 
         while (running)
         {
@@ -103,6 +104,7 @@ internal sealed class Switcher(Config config)
                 if (r == 2) { wantPaired = manual = false; Release(); }
 
                 bool present = KvmHere();
+                if (present && Keyboard.OnCable) cabledAt = now;
                 if (present) awaySince = -1;
                 else if (awaySince < 0) awaySince = now;
 
@@ -118,6 +120,18 @@ internal sealed class Switcher(Config config)
                     Log.Write("KVM left");
                     if (automatic) { wantPaired = false; Release(); }
                     if (automatic) SetStatus("KVM is on the other computer");
+                    drops = now - cabledAt < 10 ? 0 : 3; // on its cable the keyboard moves with the KVM by itself
+                    nextDrop = 0;
+                }
+
+                // Also if it comes back later, e.g. because the other computer was asleep; but not forever.
+                if (automatic && !here && !present && drops > 0 && now >= nextDrop && Keyboard.ConnectedHere)
+                {
+                    drops--;
+                    var sw = Stopwatch.StartNew();
+                    Keyboard.Drop();
+                    Log.Write($"keyboard sent to the other computer in {sw.Elapsed.TotalSeconds:F1} s");
+                    nextDrop = clock.Elapsed.TotalSeconds + 8;
                 }
 
                 // Not while the KVM is away (unless asked to by hand): the other computer is taking the trackpad.

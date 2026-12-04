@@ -26,14 +26,15 @@ internal static class Usb
     {
         foreach (var instance in Instances(@"USB\" + id))
         {
-            if (CM_Locate_DevNodeW(out uint node, instance, 0) != 0) continue;
+            if (Locate(instance) is not { } node) continue;
             foreach (var key in new[] { BusReportedName, FriendlyName, Description })
                 if (Property(node, key) is { Length: > 0 } s) return s;
         }
         return "USB device";
     }
 
-    static List<string> Instances(string filter)
+    /// <summary>Instance IDs of the connected devices under an enumerator ("USB", "BTHLE") or ID prefix.</summary>
+    public static List<string> Instances(string filter)
     {
         if (CM_Get_Device_ID_List_SizeW(out int len, filter, Enumerator | PresentOnly) != 0 || len <= 1) return new();
         var buf = new char[len];
@@ -41,21 +42,24 @@ internal static class Usb
         return new string(buf).Split('\0', StringSplitOptions.RemoveEmptyEntries).ToList();
     }
 
-    static string? Property(uint node, PropertyKey key)
+    public static uint? Locate(string instance) => CM_Locate_DevNodeW(out uint node, instance, 0) == 0 ? node : null;
+
+    public static string? Property(uint node, PropertyKey key) => Raw(node, key) is { } b ? Encoding.Unicode.GetString(b).TrimEnd('\0').Trim() : null;
+
+    public static byte[]? Raw(uint node, PropertyKey key)
     {
         uint size = 0;
         CM_Get_DevNode_PropertyW(node, ref key, out _, null, ref size, 0);
         if (size == 0) return null;
         var buf = new byte[size];
-        return CM_Get_DevNode_PropertyW(node, ref key, out _, buf, ref size, 0) == 0
-            ? Encoding.Unicode.GetString(buf, 0, (int)size).TrimEnd('\0').Trim() : null;
+        return CM_Get_DevNode_PropertyW(node, ref key, out _, buf, ref size, 0) == 0 ? buf : null;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct PropertyKey(Guid set, uint id) { public Guid Set = set; public uint Id = id; }
+    public struct PropertyKey(Guid set, uint id) { public Guid Set = set; public uint Id = id; }
 
     static readonly PropertyKey BusReportedName = new(new Guid("540b947e-8b40-45bc-a8a2-6a0b894cbda2"), 4);
-    static readonly PropertyKey FriendlyName = new(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14);
+    public static readonly PropertyKey FriendlyName = new(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14);
     static readonly PropertyKey Description = new(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 2);
 
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_ID_List_SizeW(out int len, string filter, int flags);

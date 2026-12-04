@@ -59,6 +59,7 @@ internal static class Program
     //   TrackpadSwitch scan              list Bluetooth devices: known ones, and any discoverable right now
     //   TrackpadSwitch pair [seconds]    wait for a trackpad to become discoverable, then pair it
     //   TrackpadSwitch unpair            forget the trackpad on this PC
+    //   TrackpadSwitch keyboard [drop]   is the HHKB connected here? drop: send it to the other computer
     //   TrackpadSwitch test              check the KVM detection and the Mac command
     //   TrackpadSwitch preview <png>     save a picture of the setup window
     static int Command(string[] args)
@@ -104,6 +105,13 @@ internal static class Program
                     return 0;
                 }
 
+                case "keyboard":
+                    Say($"keyboard connected over Bluetooth: {Keyboard.ConnectedHere}, on its cable: {Keyboard.OnCable}");
+                    if (args.Length < 2 || args[1] != "drop") return 0;
+                    Keyboard.Drop();
+                    Say("Bluetooth was turned off and on again");
+                    return 0;
+
                 case "test":
                     return SelfTest.Run();
 
@@ -119,7 +127,7 @@ internal static class Program
                 }
 
                 default:
-                    Say("commands: scan | pair [seconds] | unpair | test | preview <png>");
+                    Say("commands: scan | pair [seconds] | unpair | keyboard [drop] | test | preview <png>");
                     return 64;
             }
         }
