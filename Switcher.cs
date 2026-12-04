@@ -85,11 +85,13 @@ internal sealed class Switcher(Config config)
     {
         // At startup only take the trackpad if the KVM is here; never release it just because we were started.
         bool here = KvmHere(), wantPaired = here, manual = false;
-        Log.Write($"started; KVM is {(here ? "on this PC" : "on the other computer")}, trackpad {config.Trackpad}");
+        string? hub = here ? Usb.HubOf(config.KvmDevice) : null; // comes back about 2 s before the KVM device itself
+        Log.Write($"started; KVM is {(here ? "on this PC" : "on the other computer")}, trackpad {config.Trackpad}, hub {hub}");
         if (!here) SetStatus("KVM is on the other computer");
         var clock = Stopwatch.StartNew();
-        double lastTick = 0, awaySince = -1, graceUntil = 0, nextTry = 0, arrivedAt = 0, cabledAt = -60, nextDrop = 0;
+        double lastTick = 0, awaySince = -1, graceUntil = 0, nextTry = 0, arrivedAt = 0, cabledAt = -60, nextDrop = 0, keyboardAt = 0;
         int drops = 0; // how often the keyboard may still be sent to the other computer
+        bool keyboardWasHere = false, hubGone = false;
 
         while (running)
         {
@@ -112,6 +114,7 @@ internal sealed class Switcher(Config config)
                 {
                     here = true;
                     Log.Write("KVM arrived");
+                    hub = Usb.HubOf(config.KvmDevice);
                     if (automatic) { wantPaired = true; nextTry = 0; arrivedAt = now; }
                 }
                 else if (!present && here && now - awaySince > 1.2 && now > graceUntil)
@@ -122,13 +125,23 @@ internal sealed class Switcher(Config config)
                     if (automatic) SetStatus("KVM is on the other computer");
                     drops = now - cabledAt < 10 ? 0 : 3; // on its cable the keyboard moves with the KVM by itself
                     nextDrop = 0;
+                    keyboardAt = now;
                 }
 
-                // Also if it comes back later, e.g. because the other computer was asleep; but not forever.
-                bool away = automatic && !here && !present && drops > 0, keyboardHere = away && Keyboard.ConnectedHere;
-                // It can get here a little before this PC sees the KVM, so a keyboard that just arrived gets 8 s first.
-                if (away && !keyboardHere) nextDrop = now + 8;
-                if (keyboardHere && now >= nextDrop)
+                // It also comes back later: when it's turned on it returns to the computer it used last. If the other
+                // computer is off it keeps coming back, so that's 3 times at most, until it has been gone for 20 s.
+                bool away = automatic && !here && !present, keyboardHere = away && Keyboard.ConnectedHere;
+                if (keyboardHere && !keyboardWasHere) Log.Write("keyboard is on this PC, the KVM isn't");
+                if (keyboardHere && now - keyboardAt > 20) drops = 3;
+                if (keyboardHere) keyboardAt = now;
+                keyboardWasHere = keyboardHere;
+
+                // After a swap it can get here before the KVM device does, so wait a little. The KVM's hub is here by then.
+                bool hubHere = hub != null && Usb.Locate(hub) != null;
+                hubGone = !present && hub != null && (hubGone || !hubHere);
+                if (hubGone && hubHere) nextDrop = now + 8;
+                else if (away && !keyboardHere) nextDrop = now + (hubGone ? 1.5 : 8);
+                if (keyboardHere && drops > 0 && now >= nextDrop)
                 {
                     drops--;
                     var sw = Stopwatch.StartNew();

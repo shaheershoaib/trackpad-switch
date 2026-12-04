@@ -77,11 +77,13 @@ check "KVM leaves: sends the keyboard away"     '[ ! -f "$SIM/kb" ]'
 check "restart doesn't bring the trackpad back" '[ ! -f "$SIM/connected" ]'
 check "Bluetooth always comes back on"          '[ -f "$SIM/power-on" ] && [ $(grep -c -- "^-p 1" "$SIM/calls") -ge 2 ]'
 touch "$SIM/kb"; tick 1
-check "keyboard back at once: waits 8 s"        '[ -f "$SIM/kb" ]'
+check "keyboard back at once: waits a little"  '[ -f "$SIM/kb" ]'
 setstate nextdrop 0; tick 1
 check "keyboard back later: sends it again"     '[ ! -f "$SIM/kb" ]'
 touch "$SIM/kb"; setstate nextdrop 0; tick 1; touch "$SIM/kb"; setstate nextdrop 0; tick 1
 check "keyboard: at most 3 times per departure" '[ -f "$SIM/kb" ] && [ $(grep -c "keyboard sent" "$D/log.txt") = 3 ]'
+rm "$SIM/kb"; tick 1; setstate kbseen 1000; setstate nextdrop 0; touch "$SIM/kb"; tick 1; setstate nextdrop 0; tick 1
+check "turned on much later: sent away again"   '[ ! -f "$SIM/kb" ] && [ $(grep -c "keyboard sent" "$D/log.txt") = 4 ]'
 touch "$SIM/kvm"; rm -f "$SIM/kb"; tick 1; setstate cabled 0; rm "$SIM/kvm"; tick 3; touch "$SIM/kb"; : > "$SIM/calls"; tick 1
 check "keyboard arrives before the KVM: kept"   '[ -f "$SIM/kb" ] && ! grep -q -- "^-p 0" "$SIM/calls"'
 touch "$SIM/kvm" "$SIM/kbcable"; tick 1; rm "$SIM/kvm" "$SIM/kbcable"; : > "$SIM/calls"; tick 2

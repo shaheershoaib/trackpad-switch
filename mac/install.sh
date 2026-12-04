@@ -21,7 +21,7 @@ cat > "$1" <<'TICK'
 # Called about once a second by Trackpad Switch.app.
 DIR="$HOME/Library/Application Support/TrackpadSwitch"
 . "$DIR/config"   # TRACKPAD, KVM_VENDOR, KVM_PRODUCT, BLUEUTIL, and KEYBOARD if there is an HHKB
-here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0; cabled=0; drops=0; nextdrop=0
+here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0; cabled=0; drops=0; nextdrop=0; kbseen=0
 [ -f "$DIR/state" ] && . "$DIR/state"
 now=$(date +%s)
 
@@ -54,20 +54,22 @@ else
   if [ "$here" = 1 ] && [ $away -ge 2 ] && [ "$now" -ge "$grace" ]; then
     here=0; want=0; log "KVM left"
     blue --unpair "$TRACKPAD"; log "trackpad released (exit $?)"
-    drops=0; [ -n "$KEYBOARD" ] && [ $((now - cabled)) -ge 10 ] && drops=3; nextdrop=0
+    drops=0; [ -n "$KEYBOARD" ] && [ $((now - cabled)) -ge 10 ] && drops=3; nextdrop=0; kbseen=$now
   fi
 fi
 
-# An HHKB with the bt_follow firmware goes to the other computer when this Mac drops it. If it comes back while the KVM
-# is away (say the other computer was asleep), send it again, but not forever. blueutil can't drop a single Bluetooth LE
-# device (--disconnect hangs), so Bluetooth is turned off for a moment and every device here disconnects.
+# An HHKB with the bt_follow firmware goes to the other computer when this Mac drops it. When it's turned on it returns to
+# the computer it used last, so it can also come back while the KVM is away: send it again, but at most 3 times until it
+# has been gone for 20 s (the other computer may be off). blueutil can't drop a single Bluetooth LE device (--disconnect
+# hangs), so Bluetooth is turned off for a moment and every device here disconnects.
 kbhere=0; waiting=0
-if [ "$here" = 0 ] && [ $present = 0 ] && [ "$drops" -gt 0 ]; then
+if [ "$here" = 0 ] && [ $present = 0 ] && [ -n "$KEYBOARD" ]; then
   waiting=1; [ "$(blue --is-connected "$KEYBOARD")" = 1 ] && kbhere=1
 fi
-# It can get here a little before this Mac sees the KVM, so a keyboard that just arrived gets 8 s first.
-[ $waiting = 1 ] && [ $kbhere = 0 ] && nextdrop=$((now + 8))
-if [ $kbhere = 1 ] && [ "$now" -ge "$nextdrop" ]; then
+[ $kbhere = 1 ] && { [ $((now - kbseen)) -gt 20 ] && drops=3; kbseen=$now; }
+# It can get here a little before this Mac sees the KVM, so a keyboard that just arrived gets 3 s first.
+[ $waiting = 1 ] && [ $kbhere = 0 ] && nextdrop=$((now + 3))
+if [ $kbhere = 1 ] && [ "$drops" -gt 0 ] && [ "$now" -ge "$nextdrop" ]; then
   drops=$((drops - 1))
   # The trackpad's release only finishes once its connection has closed; a restart before that undoes it.
   for _ in 1 2 3 4 5 6; do [ "$(blue --is-connected "$TRACKPAD")" = 1 ] || break; sleep 0.5; done; sleep 0.5
@@ -95,8 +97,8 @@ if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never
   fi
 fi
 
-printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\ncabled=%s\ndrops=%s\nnextdrop=%s\n' \
-  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" "$cabled" "$drops" "$nextdrop" > "$DIR/state"
+printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\ncabled=%s\ndrops=%s\nnextdrop=%s\nkbseen=%s\n' \
+  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" "$cabled" "$drops" "$nextdrop" "$kbseen" > "$DIR/state"
 TICK
 chmod +x "$1"
 }
