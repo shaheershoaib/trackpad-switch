@@ -91,7 +91,7 @@ internal sealed class Switcher(Config config)
         var clock = Stopwatch.StartNew();
         double lastTick = 0, awaySince = -1, graceUntil = 0, nextTry = 0, arrivedAt = 0, cabledAt = -60, nextDrop = 0, keyboardAt = 0;
         int drops = 0; // how often the keyboard may still be sent to the other computer
-        bool keyboardWasHere = false, hubGone = false;
+        bool keyboardWasHere = false, hubGone = false, keyboardConnected = Keyboard.ConnectedHere;
 
         while (running)
         {
@@ -104,6 +104,14 @@ internal sealed class Switcher(Config config)
                 int r = Interlocked.Exchange(ref request, 0);
                 if (r == 1) { wantPaired = manual = true; nextTry = 0; arrivedAt = now; }
                 if (r == 2) { wantPaired = manual = false; Release(); }
+
+                // Keys held when the keyboard's connection ends stay held in Windows (a stuck Ctrl makes every key a shortcut).
+                bool connectedNow = Keyboard.ConnectedHere;
+                if (connectedNow != keyboardConnected)
+                {
+                    keyboardConnected = connectedNow;
+                    StuckKeys.Release(connectedNow ? "keyboard connected" : "keyboard disconnected");
+                }
 
                 bool present = KvmHere();
                 if (present && Keyboard.OnCable) cabledAt = now;
@@ -147,6 +155,7 @@ internal sealed class Switcher(Config config)
                     var sw = Stopwatch.StartNew();
                     Keyboard.Drop();
                     Log.Write($"keyboard sent to the other computer in {sw.Elapsed.TotalSeconds:F1} s");
+                    StuckKeys.Release("keyboard sent away");
                     nextDrop = clock.Elapsed.TotalSeconds + 8;
                 }
 
