@@ -44,6 +44,7 @@ cable=0; { has_usb 1452 804 || has_usb 1452 613; } && cable=1   # Magic Trackpad
 
 # A long gap means the Mac just woke up: USB devices come back one by one, so don't let go of the trackpad yet.
 [ "$last" -gt 0 ] && [ $((now - last)) -gt 8 ] && grace=$((now + 15))
+[ "$last" -gt 0 ] && [ $((now - last)) -gt 60 ] && log "no ticks for $((now - last)) s (asleep, restarted, or the app had stopped)"
 # After a restart the KVM's screens and USB devices can take minutes to appear (147 s after boot on 2026-12-04, when an
 # early release left the trackpad with no taker and it stopped answering until it was woken), so wait 3 minutes.
 boot=$(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\),.*/\1/')
@@ -176,6 +177,7 @@ xattr -cr "$APP"
 codesign --force --sign - "$APP" || { echo "Couldn't sign the background app."; rm -rf "$APP"; exit 1; }
 fi
 
+# Opened at login and again every minute, which starts the app if it has stopped and does nothing while it runs.
 cat > "$AGENT" <<PLIST_END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -183,11 +185,12 @@ cat > "$AGENT" <<PLIST_END
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-g</string><string>$APP</string></array>
   <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>60</integer>
 </dict></plist>
 PLIST_END
 launchctl bootstrap "gui/$(id -u)" "$AGENT" || open -g "$APP"
 
 echo
-echo "Trackpad Switch is running and will start when you log in."
+echo "Trackpad Switch is running. It starts when you log in, and again within a minute if it stops."
 echo "If macOS asks whether it can use Bluetooth, click Allow."
 echo "Log: $DIR/log.txt"

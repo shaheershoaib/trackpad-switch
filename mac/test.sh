@@ -66,6 +66,7 @@ touch "$SIM/kvm"; tick 1
 check "KVM returns: connects again"             '[ -f "$SIM/connected" ]'
 setstate last 1000; rm "$SIM/kvm"; tick 3
 check "just woke from sleep: doesn't let go"    '[ -f "$SIM/connected" ]'
+check "long gap between ticks: logged"          'grep -q "no ticks for" "$D/log.txt"'
 touch "$SIM/kvm"; tick 1; echo $(($(date +%s) - 5)) > "$SIM/boot"; setstate last 1000; rm "$SIM/kvm"; tick 3; rm "$SIM/boot"
 check "just restarted: waits 3 minutes"         '[ -f "$SIM/connected" ] && [ $(sed -n "s/^grace=//p" "$D/state") -ge $(($(date +%s) + 170)) ]'
 touch "$SIM/kvm"; tick 1; setstate grace 0; rm "$SIM/kvm"; tick 2
