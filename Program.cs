@@ -8,6 +8,14 @@ internal static class Program
     static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        // From the keep-alive task: start only if the app has stopped on its own.
+        bool background = args.Length > 0 && args[0] == "--background";
+        if (background)
+        {
+            if (Mutex.TryOpenExisting(Installer.MutexName, out var running)) { running.Dispose(); return 0; }
+            if (File.Exists(Installer.QuitByUserFile) || !Installer.IsRunningInstalled) return 0;
+            args = [];
+        }
         if (args.Length > 0)
         {
             if (args[0] != "--uninstall") return Command(args);
@@ -22,11 +30,21 @@ internal static class Program
         using var mutex = new Mutex(true, Installer.MutexName, out bool first);
         if (!first) // already running: show its setup window
         {
+            if (background) return 0;
             using var show = new EventWaitHandle(false, EventResetMode.AutoReset, Installer.ShowSetupEvent);
             show.Set();
             return 0;
         }
+        try { File.Delete(Installer.QuitByUserFile); } catch { }
+        if (background) Log.Write("started again by the keep-alive task (the app had stopped)");
+        Installer.StartsAtSignIn = Installer.StartsAtSignIn; // creates the keep-alive task on copies installed before it existed
+
+        // So that a crash leaves a reason in the log.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => Log.Write("error in the tray: " + e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("crashed: " + e.ExceptionObject);
         Application.Run(new TrayApp(config));
+        Log.Write("stopped");
         return 0;
     }
 

@@ -32,6 +32,38 @@ internal static class Installer
             using var k = Registry.CurrentUser.CreateSubKey(RunKey);
             if (value) k.SetValue(RunName, $"\"{InstalledExe}\"");
             else k.DeleteValue(RunName, throwOnMissingValue: false);
+            KeepAlive = value;
+        }
+    }
+
+    /// <summary>
+    /// Written when the user quits from the tray, so the keep-alive task leaves the app closed until it's started again.
+    /// </summary>
+    public static string QuitByUserFile => Path.Combine(Log.Dir, "quit-by-user");
+
+    const string KeepAliveTask = "Trackpad Switch keep-alive";
+
+    /// <summary>
+    /// A per-user scheduled task that starts the app again within a minute if it ever stops on its own (no admin rights
+    /// needed). It runs the app with --background, which does nothing if it's already running or the user quit it.
+    /// </summary>
+    static bool KeepAlive
+    {
+        set
+        {
+            try
+            {
+                string args = value
+                    ? $"/Create /F /TN \"{KeepAliveTask}\" /SC MINUTE /MO 1 /TR \"\\\"{InstalledExe}\\\" --background\""
+                    : $"/Delete /F /TN \"{KeepAliveTask}\"";
+                using var p = Process.Start(new ProcessStartInfo("schtasks.exe", args)
+                {
+                    CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                });
+                p?.WaitForExit(10000);
+                if (value && p?.ExitCode != 0) Log.Write("keep-alive task: " + p?.StandardError.ReadToEnd().Trim());
+            }
+            catch (Exception ex) { Log.Write("keep-alive task: " + ex.Message); }
         }
     }
 

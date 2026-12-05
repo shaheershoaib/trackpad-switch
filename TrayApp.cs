@@ -34,7 +34,12 @@ internal sealed class TrayApp : ApplicationContext
         menu.Items.Add("Open log", null, (_, _) => { if (File.Exists(Log.FilePath)) Open(Log.FilePath); });
         menu.Items.Add("Project page", null, (_, _) => Open(Installer.RepoUrl));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        menu.Items.Add("Exit", null, (_, _) =>
+        {
+            Log.Write("Exit chosen from the tray menu");
+            try { File.WriteAllText(Installer.QuitByUserFile, DateTime.Now.ToString("s")); } catch { }
+            ExitThread();
+        });
 
         tray = new NotifyIcon { Icon = AppIcon, Text = "Trackpad Switch", Visible = true, ContextMenuStrip = menu };
         tray.DoubleClick += (_, _) => ShowSetup();
@@ -45,7 +50,7 @@ internal sealed class TrayApp : ApplicationContext
             tray.Text = text[..Math.Min(63, text.Length)];
         }, null);
 
-        OnSignal(Installer.ExitEvent, ExitThread);
+        OnSignal(Installer.ExitEvent, () => { Log.Write("asked to exit by another copy (an upgrade or the uninstaller)"); ExitThread(); });
         OnSignal(Installer.ShowSetupEvent, ShowSetup);
         switcher.Start();
     }
