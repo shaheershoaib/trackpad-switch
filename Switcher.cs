@@ -85,13 +85,10 @@ internal sealed class Switcher(Config config)
     {
         // At startup only take the trackpad if the KVM is here; never release it just because we were started.
         bool here = KvmHere(), wantPaired = here, manual = false;
-        string? hub = here ? Usb.HubOf(config.KvmDevice) : null; // comes back about 2 s before the KVM device itself
-        Log.Write($"started; KVM is {(here ? "on this PC" : "on the other computer")}, trackpad {config.Trackpad}, hub {hub}");
+        Log.Write($"started {Installer.Version}; KVM is {(here ? "on this PC" : "on the other computer")}, trackpad {config.Trackpad}");
         if (!here) SetStatus("KVM is on the other computer");
         var clock = Stopwatch.StartNew();
-        double lastTick = 0, awaySince = -1, graceUntil = 0, nextTry = 0, arrivedAt = 0, cabledAt = -60, nextDrop = 0, keyboardAt = 0;
-        int drops = 0; // how often the keyboard may still be sent to the other computer
-        bool keyboardWasHere = false, hubGone = false, keyboardConnected = Keyboard.ConnectedHere;
+        double lastTick = 0, awaySince = -1, graceUntil = 0, nextTry = 0, arrivedAt = 0;
 
         while (running)
         {
@@ -105,16 +102,7 @@ internal sealed class Switcher(Config config)
                 if (r == 1) { wantPaired = manual = true; nextTry = 0; arrivedAt = now; }
                 if (r == 2) { wantPaired = manual = false; Release(); }
 
-                // Keys held when the keyboard's connection ends stay held in Windows (a stuck Ctrl makes every key a shortcut).
-                bool connectedNow = Keyboard.ConnectedHere;
-                if (connectedNow != keyboardConnected)
-                {
-                    keyboardConnected = connectedNow;
-                    StuckKeys.Release(connectedNow ? "keyboard connected" : "keyboard disconnected");
-                }
-
                 bool present = KvmHere();
-                if (present && Keyboard.OnCable) cabledAt = now;
                 if (present) awaySince = -1;
                 else if (awaySince < 0) awaySince = now;
 
@@ -122,7 +110,6 @@ internal sealed class Switcher(Config config)
                 {
                     here = true;
                     Log.Write("KVM arrived");
-                    hub = Usb.HubOf(config.KvmDevice);
                     if (automatic) { wantPaired = true; nextTry = 0; arrivedAt = now; }
                 }
                 else if (!present && here && now - awaySince > 1.2 && now > graceUntil)
@@ -131,32 +118,6 @@ internal sealed class Switcher(Config config)
                     Log.Write("KVM left");
                     if (automatic) { wantPaired = false; Release(); }
                     if (automatic) SetStatus("KVM is on the other computer");
-                    drops = now - cabledAt < 10 ? 0 : 3; // on its cable the keyboard moves with the KVM by itself
-                    nextDrop = 0;
-                    keyboardAt = now;
-                }
-
-                // It also comes back later: when it's turned on it returns to the computer it used last. If the other
-                // computer is off it keeps coming back, so that's 3 times at most, until it has been gone for 20 s.
-                bool away = automatic && !here && !present, keyboardHere = away && Keyboard.ConnectedHere;
-                if (keyboardHere && !keyboardWasHere) Log.Write("keyboard is on this PC, the KVM isn't");
-                if (keyboardHere && now - keyboardAt > 20) drops = 3;
-                if (keyboardHere) keyboardAt = now;
-                keyboardWasHere = keyboardHere;
-
-                // After a swap it can get here before the KVM device does, so wait a little. The KVM's hub is here by then.
-                bool hubHere = hub != null && Usb.Locate(hub) != null;
-                hubGone = !present && hub != null && (hubGone || !hubHere);
-                if (hubGone && hubHere) nextDrop = now + 8;
-                else if (away && !keyboardHere) nextDrop = now + (hubGone ? 1.5 : 8);
-                if (keyboardHere && drops > 0 && now >= nextDrop)
-                {
-                    drops--;
-                    var sw = Stopwatch.StartNew();
-                    Keyboard.Drop();
-                    Log.Write($"keyboard sent to the other computer in {sw.Elapsed.TotalSeconds:F1} s");
-                    StuckKeys.Release("keyboard sent away");
-                    nextDrop = clock.Elapsed.TotalSeconds + 8;
                 }
 
                 // Not while the KVM is away (unless asked to by hand): the other computer is taking the trackpad.
@@ -183,6 +144,8 @@ internal sealed class Switcher(Config config)
         if (Bluetooth.Get(config.Address) is { Authenticated: true }) { SetStatus("Trackpad connected to this PC"); return true; }
 
         if (!Status.StartsWith("Trackpad not found")) SetStatus("Connecting the trackpad…");
+        using var busy = BluetoothLock.Take(TimeSpan.FromSeconds(3));
+        if (busy == null) { Log.Write("Bluetooth is busy (another app is changing it), trying again shortly"); return false; }
         var sw = Stopwatch.StartNew();
         try
         {
@@ -201,6 +164,8 @@ internal sealed class Switcher(Config config)
     void Release()
     {
         if (config.Address == 0 || Bluetooth.Get(config.Address) is not { Authenticated: true } device) return;
+        using var busy = BluetoothLock.Take(TimeSpan.FromSeconds(15));
+        if (busy == null) Log.Write("Bluetooth stayed busy for 15 s; releasing the trackpad anyway");
         var sw = Stopwatch.StartNew();
         Bluetooth.Remove(device);
         Log.Write($"trackpad released in {sw.Elapsed.TotalSeconds:F1} s");

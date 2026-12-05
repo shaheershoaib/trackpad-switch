@@ -20,14 +20,29 @@ cat > "$1" <<'TICK'
 #!/bin/bash
 # Called about once a second by Trackpad Switch.app.
 DIR="$HOME/Library/Application Support/TrackpadSwitch"
-. "$DIR/config"   # TRACKPAD, KVM_VENDOR, KVM_PRODUCT, BLUEUTIL, and KEYBOARD if there is an HHKB
-here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0; cabled=0; drops=0; nextdrop=0; kbseen=0
+. "$DIR/config"   # TRACKPAD, KVM_VENDOR, KVM_PRODUCT, BLUEUTIL
+here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0
 [ -f "$DIR/state" ] && . "$DIR/state"
 now=$(date +%s)
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$DIR/log.txt"; }
 blue() { perl -e 'alarm shift; exec @ARGV' 15 "$BLUEUTIL" "$@" 2>> "$DIR/log.txt"; }   # never hang for more than 15 s
 connected() { [ "$(blue --is-connected "$TRACKPAD")" = 1 ]; }
+
+# Held while pairing or unpairing. Other apps that change Bluetooth on this Mac (for example one that turns it off and on
+# to move a keyboard) take the same lock first, since a restart in the middle of an unpair undoes it. Keep the name.
+LOCK="${BT_LOCK:-/tmp/bluetooth-busy.$(id -u)}"; locked=0
+lock() {   # wait up to $1 s; a lock older than 2 minutes was left by a tick that was killed
+  local i=0
+  until mkdir "$LOCK" 2> /dev/null; do
+    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +2 2> /dev/null)" ]; then rmdir "$LOCK" 2> /dev/null || return 1; continue; fi
+    [ $i -ge $(($1 * 4)) ] && return 1
+    sleep 0.25; i=$((i + 1))
+  done
+  locked=1
+}
+unlock() { [ $locked = 1 ] && rmdir "$LOCK" 2> /dev/null; locked=0; }
+trap unlock EXIT
 
 usb=$(ioreg -p IOUSB -l -w0)
 has_usb() {   # vendor and product of one connected device; an empty product matches any
@@ -40,7 +55,6 @@ has_usb() {   # vendor and product of one connected device; an empty product mat
 }
 present=0; has_usb "$KVM_VENDOR" "$KVM_PRODUCT" && present=1
 cable=0; { has_usb 1452 804 || has_usb 1452 613; } && cable=1   # Magic Trackpad plugged in by cable (USB-C or Lightning)
-[ $present = 1 ] && has_usb 51966 16404 && cabled=$now           # HHKB on its cable (cafe:4014): it moves with the KVM
 
 # A long gap means the Mac just woke up: USB devices come back one by one, so don't let go of the trackpad yet.
 [ "$last" -gt 0 ] && [ $((now - last)) -gt 8 ] && grace=$((now + 15))
@@ -58,36 +72,19 @@ else
   if [ "$here" = unknown ]; then here=0; fi
   if [ "$here" = 1 ] && [ $away -ge 2 ] && [ "$now" -ge "$grace" ]; then
     here=0; want=0; log "KVM left"
+    lock 15 || log "Bluetooth stayed busy for 15 s; releasing the trackpad anyway"
     blue --unpair "$TRACKPAD"; log "trackpad released (exit $?)"
-    drops=0; [ -n "$KEYBOARD" ] && [ $((now - cabled)) -ge 10 ] && drops=3; nextdrop=0; kbseen=$now
+    # The release only finishes once the trackpad's connection has closed (0.1-0.8 s); a Bluetooth restart before that
+    # undoes it, and macOS reconnects the trackpad here. So keep the lock until then.
+    for _ in 1 2 3 4 5 6; do connected || break; sleep 0.5; done; sleep 0.5
+    unlock
   fi
-fi
-
-# An HHKB with the bt_follow firmware goes to the other computer when this Mac drops it. When it's turned on it returns to
-# the computer it used last, so it can also come back while the KVM is away: send it again, but at most 3 times until it
-# has been gone for 20 s (the other computer may be off). blueutil can't drop a single Bluetooth LE device (--disconnect
-# hangs), so Bluetooth is turned off for a moment and every device here disconnects.
-kbhere=0; waiting=0
-if [ "$here" = 0 ] && [ $present = 0 ] && [ -n "$KEYBOARD" ]; then
-  waiting=1; [ "$(blue --is-connected "$KEYBOARD")" = 1 ] && kbhere=1
-fi
-[ $kbhere = 1 ] && { [ $((now - kbseen)) -gt 20 ] && drops=3; kbseen=$now; }
-# It can get here a little before this Mac sees the KVM, so a keyboard that just arrived gets 3 s first.
-[ $waiting = 1 ] && [ $kbhere = 0 ] && nextdrop=$((now + 3))
-if [ $kbhere = 1 ] && [ "$drops" -gt 0 ] && [ "$now" -ge "$nextdrop" ]; then
-  drops=$((drops - 1))
-  # The trackpad's release only finishes once its connection has closed; a restart before that undoes it.
-  for _ in 1 2 3 4 5 6; do [ "$(blue --is-connected "$TRACKPAD")" = 1 ] || break; sleep 0.5; done; sleep 0.5
-  blue -p 0; sleep 1
-  for _ in 1 2 3 4 5; do blue -p 1; [ "$(blue -p)" = 1 ] && break; sleep 1; done   # never leave Bluetooth off
-  blue --unpair "$TRACKPAD" > /dev/null 2>&1   # and if the restart brought the trackpad back anyway, let it go again
-  log "keyboard sent to the other computer (Bluetooth on: $(blue -p))"
-  nextdrop=$(($(date +%s) + 8))
 fi
 
 if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never chase the trackpad while the KVM is away
   if [ $cable = 1 ]; then want=0; log "trackpad is on a cable"
   elif connected; then want=0; log "trackpad connected"
+  elif ! lock 3; then log "Bluetooth is busy (another app is changing it), trying again shortly"
   else
     blue --unpair "$TRACKPAD" > /dev/null 2>&1   # clear any old pairing the trackpad no longer honours
     blue --pair "$TRACKPAD" > /dev/null; code=$?
@@ -99,11 +96,12 @@ if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never
       # Retry quickly while the other computer may still be letting go, then only once a minute.
       if [ $tries -lt 20 ]; then next=0; else next=$(($(date +%s) + 60)); fi
     fi
+    unlock
   fi
 fi
 
-printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\ncabled=%s\ndrops=%s\nnextdrop=%s\nkbseen=%s\n' \
-  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" "$cabled" "$drops" "$nextdrop" "$kbseen" > "$DIR/state"
+printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\n' \
+  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" > "$DIR/state"
 TICK
 chmod +x "$1"
 }
@@ -126,7 +124,7 @@ if [ "$1" = uninstall ]; then
   exit 0
 fi
 
-TRACKPAD=""; KVM_VENDOR=""; KVM_PRODUCT=""; KEYBOARD=""
+TRACKPAD=""; KVM_VENDOR=""; KVM_PRODUCT=""
 [ -f "$DIR/config" ] && . "$DIR/config"
 if [ $# -gt 0 ]; then
   address='^([0-9a-fA-F]{2}[-:]){5}[0-9a-fA-F]{2}$'; usb_id='^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$'
@@ -152,11 +150,7 @@ fi
 
 stop_app
 mkdir -p "$DIR" "$HOME/Applications" "$HOME/Library/LaunchAgents"
-# An HHKB paired with this Mac (bt_follow firmware) is sent to the other computer when the KVM leaves.
-[ -z "$KEYBOARD" ] && KEYBOARD=$(system_profiler SPBluetoothDataType 2> /dev/null \
-  | awk '/^ +HHKB.*:$/ { f = 1; next } f && /Address:/ { print tolower($2); exit }' | tr : -)
-printf 'TRACKPAD="%s"\nKVM_VENDOR=%s\nKVM_PRODUCT=%s\nKEYBOARD="%s"\nBLUEUTIL="%s"\n' \
-  "$TRACKPAD" "$KVM_VENDOR" "$KVM_PRODUCT" "$KEYBOARD" "$BLUEUTIL" > "$DIR/config"
+printf 'TRACKPAD="%s"\nKVM_VENDOR=%s\nKVM_PRODUCT=%s\nBLUEUTIL="%s"\n' "$TRACKPAD" "$KVM_VENDOR" "$KVM_PRODUCT" "$BLUEUTIL" > "$DIR/config"
 rm -f "$DIR/state"
 write_tick "$DIR/tick.sh"
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests the switching logic with stand-ins for ioreg and blueutil, in a temporary folder. Changes nothing on this computer.
 INSTALL="$(cd "$(dirname "$0")" && pwd)/install.sh"
-T=$(mktemp -d); export HOME="$T/home"; export SIM="$T/sim"
+T=$(mktemp -d); export HOME="$T/home"; export SIM="$T/sim"; export BT_LOCK="$T/lock"
 D="$HOME/Library/Application Support/TrackpadSwitch"; mkdir -p "$D" "$T/bin" "$SIM"
 bash "$INSTALL" write-tick "$D/tick.sh"
 cat > "$T/bin/ioreg" <<'E'
@@ -12,24 +12,11 @@ device "Same vendor, other product" 999 6121
 device "Other vendor, same product" 24587 1234
 [ -f "$SIM/kvm" ] && device "Dock" 24587 6121
 [ -f "$SIM/cable" ] && device "Magic Trackpad" 804 1452
-[ -f "$SIM/kbcable" ] && device "HHKB" 16404 51966
 exit 0
 E
 cat > "$T/bin/blueutil" <<'E'
 #!/bin/bash
-echo "$*" >> "$SIM/calls"
-if [ "$1" = -p ]; then   # Bluetooth power: turning it off drops the keyboard; "power-stuck" makes one "on" fail
-  # Like macOS, a restart that cuts off an unpair still in progress keeps the link key, and the trackpad comes back.
-  case "$2" in
-    0) rm -f "$SIM/power-on" "$SIM/kb"; [ -f "$SIM/unpairing" ] && { rm "$SIM/unpairing"; touch "$SIM/restored"; } ;;
-    1) if [ -f "$SIM/power-stuck" ]; then rm "$SIM/power-stuck"
-       else touch "$SIM/power-on"; [ -f "$SIM/restored" ] && { rm "$SIM/restored"; touch "$SIM/connected" "$SIM/paired"; }; fi ;;
-    *) [ -f "$SIM/power-on" ] && echo 1 || echo 0 ;;
-  esac; exit 0
-fi
-if [ "$2" = 11-22-33-44-55-66 ]; then   # the keyboard
-  [ "$1" = --is-connected ] && { [ -f "$SIM/kb" ] && echo 1 || echo 0; }; exit 0
-fi
+echo "$* $([ -d "$BT_LOCK" ] && echo locked)" >> "$SIM/calls"   # notes whether the Bluetooth lock was held
 case "$1" in
   --is-connected) rm -f "$SIM/unpairing"; [ -f "$SIM/connected" ] && echo 1 || echo 0 ;;   # by now the unpair is done
   --unpair) rm -f "$SIM/connected" "$SIM/paired"; touch "$SIM/unpairing" ;;
@@ -73,25 +60,19 @@ touch "$SIM/kvm"; tick 1; setstate grace 0; rm "$SIM/kvm"; tick 2
 touch "$SIM/kvm" "$SIM/cable"; : > "$SIM/calls"; tick 2
 check "trackpad on a cable: doesn't pair"       '! grep -q -- "--pair" "$SIM/calls"'
 
-# The HHKB: sent to the other computer when the KVM leaves, unless it was on its cable.
-echo 'KEYBOARD="11-22-33-44-55-66"' >> "$D/config"
-touch "$SIM/power-on" "$SIM/power-stuck"
-rm "$SIM/cable"; touch "$SIM/kb" "$SIM/connected"; tick 1; rm "$SIM/kvm"; tick 2
-check "KVM leaves: sends the keyboard away"     '[ ! -f "$SIM/kb" ]'
-check "restart doesn't bring the trackpad back" '[ ! -f "$SIM/connected" ]'
-check "Bluetooth always comes back on"          '[ -f "$SIM/power-on" ] && [ $(grep -c -- "^-p 1" "$SIM/calls") -ge 2 ]'
-touch "$SIM/kb"; tick 1
-check "keyboard back at once: waits a little"  '[ -f "$SIM/kb" ]'
-setstate nextdrop 0; tick 1
-check "keyboard back later: sends it again"     '[ ! -f "$SIM/kb" ]'
-touch "$SIM/kb"; setstate nextdrop 0; tick 1; touch "$SIM/kb"; setstate nextdrop 0; tick 1
-check "keyboard: at most 3 times per departure" '[ -f "$SIM/kb" ] && [ $(grep -c "keyboard sent" "$D/log.txt") = 3 ]'
-rm "$SIM/kb"; tick 1; setstate kbseen 1000; setstate nextdrop 0; touch "$SIM/kb"; tick 1; setstate nextdrop 0; tick 1
-check "turned on much later: sent away again"   '[ ! -f "$SIM/kb" ] && [ $(grep -c "keyboard sent" "$D/log.txt") = 4 ]'
-touch "$SIM/kvm"; rm -f "$SIM/kb"; tick 1; setstate cabled 0; rm "$SIM/kvm"; tick 3; touch "$SIM/kb"; : > "$SIM/calls"; tick 1
-check "keyboard arrives before the KVM: kept"   '[ -f "$SIM/kb" ] && ! grep -q -- "^-p 0" "$SIM/calls"'
-touch "$SIM/kvm" "$SIM/kbcable"; tick 1; rm "$SIM/kvm" "$SIM/kbcable"; : > "$SIM/calls"; tick 2
-check "keyboard on its cable: left alone"       '! grep -q -- "^-p 0" "$SIM/calls"'
+# The Bluetooth lock shared with other apps that change Bluetooth (one that restarts it to move a keyboard).
+rm "$SIM/cable" "$SIM/kvm"; setstate grace 0; tick 2
+mkdir "$BT_LOCK"; touch "$SIM/kvm"; : > "$SIM/calls"; tick 1
+check "Bluetooth busy: doesn't pair"            '! grep -q -- "--pair" "$SIM/calls" && grep -q "busy" "$D/log.txt"'
+check "Bluetooth busy: leaves the other's lock" '[ -d "$BT_LOCK" ]'
+rmdir "$BT_LOCK"; tick 1
+check "lock free again: connects"               '[ -f "$SIM/connected" ] && [ ! -d "$BT_LOCK" ]'
+check "pairs while holding the lock"            'grep -q -- "^--pair aa-bb-cc-dd-ee-ff locked" "$SIM/calls"'
+: > "$SIM/calls"; rm "$SIM/kvm"; tick 2
+check "holds the lock until the release is done" 'grep -q -- "^--unpair aa-bb-cc-dd-ee-ff locked" "$SIM/calls" && grep -q -- "^--is-connected aa-bb-cc-dd-ee-ff locked" "$SIM/calls"'
+check "then lets go of it"                      '[ ! -f "$SIM/connected" ] && [ ! -d "$BT_LOCK" ]'
+mkdir "$BT_LOCK"; touch -t 202001010000 "$BT_LOCK"; touch "$SIM/kvm"; tick 1
+check "a lock left by a killed tick is ignored" '[ -f "$SIM/connected" ] && [ ! -d "$BT_LOCK" ]'
 
 # The installer's own argument checks, with "uname" pretending this is a Mac and Homebrew out of reach.
 printf '#!/bin/bash\necho Darwin\n' > "$T/bin/uname"; chmod +x "$T/bin/uname"
