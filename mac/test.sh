@@ -25,6 +25,14 @@ case "$1" in
 esac
 E
 printf '#!/bin/bash\necho "{ sec = $(cat "$SIM/boot" 2> /dev/null || echo 0), usec = 0 }"\n' > "$T/bin/sysctl"   # boot time
+cat > "$T/bin/curl" <<'E'
+#!/bin/bash
+# The PC's status app: answers only while "pc-up" exists (the PC is on and signed in).
+echo "${@: -1}" >> "$SIM/curls"
+[ -f "$SIM/pc-up" ] && { echo '{"kvm":"pc"}'; exit 0; }
+exit 28
+E
+printf '#!/bin/bash\necho "$*" >> "$SIM/notes"\n' > "$T/bin/osascript"   # notifications
 chmod +x "$T/bin/"*; export PATH="$T/bin:$PATH"
 printf 'TRACKPAD="aa-bb-cc-dd-ee-ff"\nKVM_VENDOR=6121\nKVM_PRODUCT=24587\nBLUEUTIL="%s"\n' "$T/bin/blueutil" > "$D/config"
 tick() { for _ in $(seq "$1"); do "$D/tick.sh"; done; }
@@ -73,6 +81,40 @@ check "holds the lock until the release is done" 'grep -q -- "^--unpair aa-bb-cc
 check "then lets go of it"                      '[ ! -f "$SIM/connected" ] && [ ! -d "$BT_LOCK" ]'
 mkdir "$BT_LOCK"; touch -t 202001010000 "$BT_LOCK"; touch "$SIM/kvm"; tick 1
 check "a lock left by a killed tick is ignored" '[ -f "$SIM/connected" ] && [ ! -d "$BT_LOCK" ]'
+
+# With PC_STATUS set, the trackpad is only let go while the PC answers (above, without it, it's let go at once).
+printf 'PC_STATUS="http://pc-ip/status http://pc-name/status"\n' >> "$D/config"
+touch "$SIM/kvm"; tick 1; rm "$SIM/kvm"; : > "$SIM/calls"; : > "$SIM/curls"; tick 2
+check "PC off when the KVM leaves: keeps the trackpad" '[ -f "$SIM/connected" ] && ! grep -q -- "--unpair" "$SIM/calls" && grep -q "the PC isn.t answering" "$D/log.txt"'
+check "PC off: tries each address"              '[ $(wc -l < "$SIM/curls") = 2 ] && grep -q pc-ip "$SIM/curls" && grep -q pc-name "$SIM/curls"'
+: > "$SIM/curls"; tick 2
+check "asks the PC at most every 5 s"           '[ ! -s "$SIM/curls" ]'
+touch "$SIM/pc-up"; setstate nextpc 0; tick 1
+check "PC answers: releases it"                 '[ ! -f "$SIM/connected" ] && grep -q "the PC is answering" "$D/log.txt"'
+touch "$SIM/kvm"; tick 1; rm "$SIM/kvm"; tick 2
+check "PC up when the KVM leaves: releases at once" '[ ! -f "$SIM/connected" ] && [ $(grep -c "trackpad released" "$D/log.txt") -ge 2 ]'
+rm "$SIM/pc-up"; touch "$SIM/kvm"; tick 1; rm "$SIM/kvm"; tick 2; touch "$SIM/kvm"; : > "$SIM/calls"; tick 1
+check "KVM back while keeping it: never released" '[ -f "$SIM/connected" ] && ! grep -q -- "--unpair" "$SIM/calls" && grep -qx "held=0" "$D/state"'
+
+# A trackpad that stopped answering only wakes by hand, so the user is told once per arrival.
+rm "$SIM/kvm"; tick 2; touch "$SIM/pc-up"; setstate nextpc 0; tick 1; rm -f "$SIM/notes"
+touch "$SIM/kvm" "$SIM/pc-has-it"; tick 6
+check "trackpad not answering: tells the user once" '[ $(wc -l < "$SIM/notes") = 1 ] && grep -q "isn.t answering" "$SIM/notes"'
+rm "$SIM/pc-has-it"; tick 1
+
+# The status page the PC reads (it runs only while the user is logged in).
+bash "$INSTALL" write-status "$D/status.py"
+PORT=$((20000 + RANDOM % 10000)); python3 "$D/status.py" $PORT & SERVER=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do /usr/bin/curl -s -o /dev/null "http://127.0.0.1:$PORT/status" && break; sleep 0.3; done
+page() { /usr/bin/curl -s -w ' %{http_code}' "http://127.0.0.1:$PORT/status"; }
+check "status: Mac has the trackpad"            '[ "$(page)" = "{\"kvm\":\"mac\",\"trackpad\":\"connected\"} 200" ]'
+setstate want 1
+check "status: Mac wants it"                    '[ "$(page)" = "{\"kvm\":\"mac\",\"trackpad\":\"wanted\"} 200" ]'
+setstate here 0; setstate held 1
+check "status: Mac is keeping it, KVM away"     '[ "$(page)" = "{\"kvm\":\"away\",\"trackpad\":\"held\"} 200" ]'
+setstate last 1000
+check "status: app stopped: no answer"          '[ "$(page)" = " 503" ]'
+kill $SERVER; wait $SERVER 2> /dev/null
 
 # The installer's own argument checks, with "uname" pretending this is a Mac and Homebrew out of reach.
 printf '#!/bin/bash\necho Darwin\n' > "$T/bin/uname"; chmod +x "$T/bin/uname"
