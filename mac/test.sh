@@ -42,8 +42,16 @@ check "KVM leaves mid-retry: stops trying"      '! grep -q -- "--pair" "$SIM/cal
 touch "$SIM/kvm"
 rm "$SIM/pc-has-it"; tick 1
 check "PC lets go: connects"                    '[ -f "$SIM/connected" ]'
+# 2026-12-07 00:24:21: it connected, then ended the connection itself 0.4 s later, and nothing tried again.
+rm "$SIM/connected"; tick 1
+check "drops right after connecting: pairs again" '[ -f "$SIM/connected" ] && grep -q "dropped right after connecting" "$D/log.txt"'
 : > "$SIM/calls"; tick 3
-check "settled: leaves Bluetooth alone"         '[ ! -s "$SIM/calls" ]'
+check "settled: no more pairing"                '! grep -qE -- "--(pair|unpair|connect) " "$SIM/calls"'
+setstate settle 1; : > "$SIM/calls"; tick 2
+check "after 15 s: leaves Bluetooth alone"      '[ ! -s "$SIM/calls" ]'
+rm "$SIM/connected"; tick 1
+check "switched off much later: not chased"     '[ ! -f "$SIM/connected" ] && [ ! -s "$SIM/calls" ]'
+touch "$SIM/connected"
 rm "$SIM/kvm"; tick 1
 check "one missed check: keeps the trackpad"    '[ -f "$SIM/connected" ]'
 tick 1

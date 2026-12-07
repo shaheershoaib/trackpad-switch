@@ -22,7 +22,7 @@ cat > "$1" <<'TICK'
 # Called about once a second by Trackpad Switch.app.
 DIR="$HOME/Library/Application Support/TrackpadSwitch"
 . "$DIR/config"   # TRACKPAD, KVM_VENDOR, KVM_PRODUCT, BLUEUTIL
-here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0; nextawake=0; awakeend=0
+here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0; nextawake=0; awakeend=0; settle=0
 [ -f "$DIR/state" ] && . "$DIR/state"
 now=$(date +%s)
 
@@ -101,16 +101,23 @@ if [ "$nextawake" -gt 0 ] && [ $present = 0 ] && [ "$now" -ge "$nextawake" ]; th
   fi
 fi
 
+# It can end a new connection itself a moment later (2026-12-07 00:24:21: 0.4 s after connecting, and nothing tried again,
+# so the user had no trackpad). So for 15 s after it connects, check that it's still here, and if not, pair it again. Not
+# after that: a trackpad switched off later isn't chased.
+if [ "$want" = 0 ] && [ $present = 1 ] && [ "$now" -lt "$settle" ] && ! connected; then
+  want=1; next=0; settle=0; log "the trackpad dropped right after connecting; trying again"
+fi
+
 if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never chase the trackpad while the KVM is away
   if [ $cable = 1 ]; then want=0; log "trackpad is on a cable"
-  elif connected; then want=0; log "trackpad connected"
+  elif connected; then want=0; settle=$((now + 15)); log "trackpad connected"
   elif ! lock 3; then log "Bluetooth is busy (another app is changing it), trying again shortly"
   else
     blue --unpair "$TRACKPAD" > /dev/null 2>&1   # clear any old pairing the trackpad no longer honours
     blue --pair "$TRACKPAD" > /dev/null; code=$?
     [ $code = 134 ] && log "macOS blocked Bluetooth: allow Trackpad Switch in System Settings > Privacy & Security > Bluetooth"
     [ $code = 0 ] && { sleep 1; blue --connect "$TRACKPAD" > /dev/null; }
-    if connected; then want=0; log "trackpad connected"
+    if connected; then want=0; settle=$(($(date +%s) + 15)); log "trackpad connected"
     else
       tries=$((tries + 1)); log "not yet (attempt $tries, exit $code)"
       # By now it has usually stopped answering (it does when nobody takes it for about a minute), and only a click or its
@@ -123,8 +130,8 @@ if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never
   fi
 fi
 
-printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\nnextawake=%s\nawakeend=%s\n' \
-  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" "$nextawake" "$awakeend" > "$DIR/state"
+printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\nnextawake=%s\nawakeend=%s\nsettle=%s\n' \
+  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" "$nextawake" "$awakeend" "$settle" > "$DIR/state"
 TICK
 chmod +x "$1"
 }
