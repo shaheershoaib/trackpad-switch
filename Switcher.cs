@@ -59,8 +59,39 @@ internal sealed class Config
 }
 
 /// <summary>
+/// When to check that a released trackpad was taken. A released trackpad that nobody pairs stops answering between 33 s and
+/// 64 s later, until it's woken by hand. That happens when the KVM goes to a computer that can't take it (off, asleep,
+/// restarting, or a Mac whose WindowServer just crashed). So 25 s after releasing it, this PC tries to pair it again; if that
+/// works nobody had it: hold it 3 s, release it, and repeat every 25 s for up to 10 minutes. A failed pair means another
+/// computer has it: stop. No network needed.
+/// </summary>
+internal sealed class KeepAwake
+{
+    public const double FirstAfter = 25, Every = 25, GiveUpAfter = 600, HoldFor = 3;
+    double releasedAt = -1, next;
+
+    public bool Active => releasedAt >= 0;
+    /// <summary>Rounds done since the release.</summary>
+    public int Count { get; private set; }
+
+    /// <summary>The trackpad was released because the KVM is on another computer.</summary>
+    public void Released(double now) { releasedAt = now; next = now + FirstAfter; Count = 0; }
+    public void KeptAwake(double now) { next = now + Every; Count++; }
+    public void Stop() => releasedAt = -1;
+
+    /// <summary>Whether a round is due. gaveUp is true once, when the 10 minutes run out.</summary>
+    public bool Due(double now, out bool gaveUp)
+    {
+        gaveUp = false;
+        if (!Active) return false;
+        if (now - releasedAt > GiveUpAfter) { Stop(); gaveUp = true; return false; }
+        return now >= next;
+    }
+}
+
+/// <summary>
 /// Follows the KVM: when it's on this PC the trackpad is paired here; when it leaves, the trackpad is released so the
-/// other one can take it (a Magic Trackpad only remembers one computer, so each swap is a fresh pairing, about 5 s).
+/// computer it went to can take it (a Magic Trackpad only remembers one computer, so each swap is a fresh pairing, about 5 s).
 /// </summary>
 internal sealed class Switcher(Config config)
 {
@@ -83,12 +114,14 @@ internal sealed class Switcher(Config config)
 
     void Loop()
     {
-        // At startup only take the trackpad if the KVM is here; never release it just because we were started.
+        // At startup only take the trackpad if the KVM is here. With the KVM away, a trackpad still paired here (this PC was shut
+        // down holding it) is released after the startup wait, so the computer with the KVM can take it.
         bool here = KvmHere(), wantPaired = here, manual = false;
-        Log.Write($"started {Installer.Version}; KVM is {(here ? "on this PC" : "on the other computer")}, trackpad {config.Trackpad}");
-        if (!here) SetStatus("KVM is on the other computer");
+        Log.Write($"started {Installer.Version}; KVM is {(here ? "on this PC" : "on another computer")}, trackpad {config.Trackpad}");
+        if (!here) SetStatus("KVM is on another computer");
         var clock = Stopwatch.StartNew();
-        double lastTick = 0, awaySince = -1, graceUntil = 0, nextTry = 0, arrivedAt = 0;
+        double lastTick = 0, awaySince = -1, graceUntil = 15, nextTry = 0, arrivedAt = 0, startupRelease = here ? -1 : 15;
+        var awake = new KeepAwake();
 
         while (running)
         {
@@ -109,6 +142,7 @@ internal sealed class Switcher(Config config)
                 if (present && !here)
                 {
                     here = true;
+                    awake.Stop();
                     Log.Write("KVM arrived");
                     if (automatic) { wantPaired = true; nextTry = 0; arrivedAt = now; }
                 }
@@ -116,8 +150,27 @@ internal sealed class Switcher(Config config)
                 {
                     here = false;
                     Log.Write("KVM left");
-                    if (automatic) { wantPaired = false; Release(); }
-                    if (automatic) SetStatus("KVM is on the other computer");
+                    if (automatic) { wantPaired = false; if (Release()) awake.Released(clock.Elapsed.TotalSeconds); }
+                    if (automatic) SetStatus("KVM is on another computer");
+                }
+
+                if (startupRelease >= 0 && now >= startupRelease)
+                {
+                    startupRelease = -1;
+                    if (!here && !present && automatic && !manual && Release())
+                    {
+                        Log.Write("released the trackpad after starting: the KVM is on another computer");
+                        awake.Released(clock.Elapsed.TotalSeconds);
+                    }
+                }
+
+                // The KVM went to a computer that hasn't taken the trackpad (off, asleep, crashed): keep it from going deaf.
+                bool due = awake.Due(now, out bool gaveUp);
+                if (gaveUp) Log.Write($"kept the trackpad awake for {KeepAwake.GiveUpAfter / 60:0} minutes and nobody took it; leaving it released");
+                if (due && !here && !present && automatic && !manual)
+                {
+                    if (KeepAwakeOnce(awake.Count)) awake.KeptAwake(clock.Elapsed.TotalSeconds);
+                    else awake.Stop();
                 }
 
                 // Not while the KVM is away (unless asked to by hand): the other computer is taking the trackpad.
@@ -161,15 +214,41 @@ internal sealed class Switcher(Config config)
         }
     }
 
-    void Release()
+    /// <summary>Unpair the trackpad here. True if it was paired and has been released.</summary>
+    bool Release()
     {
-        if (config.Address == 0 || Bluetooth.Get(config.Address) is not { Authenticated: true } device) return;
+        if (config.Address == 0 || Bluetooth.Get(config.Address) is not { Authenticated: true } device) return false;
         using var busy = BluetoothLock.Take(TimeSpan.FromSeconds(15));
         if (busy == null) Log.Write("Bluetooth stayed busy for 15 s; releasing the trackpad anyway");
         var sw = Stopwatch.StartNew();
         Bluetooth.Remove(device);
         Log.Write($"trackpad released in {sw.Elapsed.TotalSeconds:F1} s");
         SetStatus("Trackpad released");
+        return true;
+    }
+
+    /// <summary>
+    /// One keep-awake round (see KeepAwake): pair the trackpad here; if that works nobody had taken it, so hold it 3 s and
+    /// release it again. False means stop: the pair failed, so another computer has it (or it's already deaf), or it can't
+    /// be checked. Holds the shared lock throughout, so HHKB Switch never restarts Bluetooth in the middle of it.
+    /// </summary>
+    bool KeepAwakeOnce(int round)
+    {
+        if (config.Address == 0 || Usb.TrackpadOnCable || Bluetooth.Get(config.Address) is { Authenticated: true }) return false;
+        using var busy = BluetoothLock.Take(TimeSpan.FromSeconds(3));
+        if (busy == null) return true; // another app is changing Bluetooth: try again next round
+        var sw = Stopwatch.StartNew();
+        try { Bluetooth.Pair(new BtDevice(config.Address, "", 0, false, false, false), _ => { }); }
+        catch (InvalidOperationException ex)
+        {
+            Log.Write($"the trackpad didn't answer here ({sw.Elapsed.TotalSeconds:F1} s, {ex.Message}): another computer has it");
+            return false;
+        }
+        Log.Write(round == 0 ? "nobody took the trackpad: keeping it awake (paired it again, releasing it in 3 s, every 25 s)"
+                             : $"still nobody has the trackpad: kept it awake ({round + 1})");
+        Thread.Sleep(TimeSpan.FromSeconds(KeepAwake.HoldFor));
+        Release();
+        return true;
     }
 
     void SetStatus(string s)

@@ -180,6 +180,18 @@ internal static class SelfTest
         Check("a made-up device isn't present", !Usb.Present(@"USB\VID_FFFF&PID_FFFF") && !Usb.Present(""));
         Check("a Magic Trackpad is recognised by class", new BtDevice(1, "Renamed", 0x002594, false, false, false).IsTrackpad);
         Check("a game controller isn't a trackpad", !new BtDevice(1, "DualSense", 0x002508, false, false, false).IsTrackpad);
+
+        // Keeping a released trackpad awake until another computer takes it.
+        var k = new KeepAwake();
+        Check("keep-awake: nothing before a release", !k.Due(100, out _));
+        k.Released(0);
+        Check("keep-awake: not in the first 25 s", !k.Due(24.6, out _));
+        Check("keep-awake: tries at 25 s", k.Due(25, out _));
+        k.KeptAwake(33);
+        Check("keep-awake: then every 25 s", !k.Due(57.9, out _) && k.Due(58, out _) && k.Count == 1);
+        Check("keep-awake: gives up after 10 minutes, once", !k.Due(601, out bool g1) && g1 && !k.Due(602, out bool g2) && !g2);
+        k.Released(700); k.Stop();
+        Check("keep-awake: stops when another computer has it", !k.Due(800, out _));
         Console.WriteLine(failed + " failed");
         return failed;
     }
