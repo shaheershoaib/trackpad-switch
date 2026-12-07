@@ -20,7 +20,7 @@ echo "$* $([ -d "$BT_LOCK" ] && echo locked)" >> "$SIM/calls"   # notes whether 
 case "$1" in
   --is-connected) rm -f "$SIM/unpairing"; [ -f "$SIM/connected" ] && echo 1 || echo 0 ;;   # by now the unpair is done
   --unpair) rm -f "$SIM/connected" "$SIM/paired"; touch "$SIM/unpairing" ;;
-  --pair) [ -f "$SIM/pc-has-it" ] && exit 1; touch "$SIM/paired" ;;
+  --pair) [ -f "$SIM/pc-has-it" ] && exit 1; touch "$SIM/paired"; [ ! -f "$SIM/kvm-during-round" ] || touch "$SIM/kvm" ;;
   --connect) [ -f "$SIM/paired" ] && touch "$SIM/connected" || exit 1 ;;
 esac
 E
@@ -95,6 +95,11 @@ rm "$SIM/pc-has-it"; touch "$SIM/kvm"; tick 1; rm "$SIM/kvm"; tick 2; setstate n
 check "stops after 10 minutes"                  '! grep -q -- "--pair" "$SIM/calls" && grep -q "after 10 minutes" "$D/log.txt"'
 touch "$SIM/kvm"; tick 1; rm "$SIM/kvm"; tick 2; touch "$SIM/kvm"; tick 1
 check "KVM back: stops keeping it awake"        '[ -f "$SIM/connected" ] && grep -qx "nextawake=0" "$D/state"'
+# 2026-12-07 00:25:22: the KVM came back in the middle of a round; the round let go and the trackpad had to be paired again.
+rm "$SIM/kvm"; tick 2; touch "$SIM/kvm-during-round"; setstate nextawake 1; : > "$SIM/calls"; tick 1; rm "$SIM/kvm-during-round"
+check "KVM back during a round: keeps it"       '[ -f "$SIM/connected" ] && ! grep -q -- "--unpair" "$SIM/calls" && grep -q "came back during the keep-awake round" "$D/log.txt"'
+: > "$SIM/calls"; tick 1
+check "and needs no new pairing"                '! grep -q -- "--pair" "$SIM/calls" && grep -qx "want=0" "$D/state" && grep -qx "nextawake=0" "$D/state"'
 
 # A trackpad that stopped answering only wakes by hand, so the user is told once per arrival.
 rm "$SIM/kvm"; tick 2; rm -f "$SIM/notes"

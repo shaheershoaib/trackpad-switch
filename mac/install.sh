@@ -91,9 +91,15 @@ if [ "$nextawake" -gt 0 ] && [ $present = 0 ] && [ "$now" -ge "$nextawake" ]; th
   if [ "$now" -ge "$awakeend" ]; then nextawake=0; log "stopped keeping the trackpad awake after 10 minutes"
   elif lock 3; then
     if blue --pair "$TRACKPAD" > /dev/null; then
-      sleep 3; blue --unpair "$TRACKPAD"; log "nobody took the trackpad; keeping it awake"
-      for _ in 1 2 3 4 5 6; do connected || break; sleep 0.5; done; sleep 0.5
-      nextawake=$(($(date +%s) + 25))
+      sleep 3
+      usb=$(ioreg -p IOUSB -l -w0)
+      if has_usb "$KVM_VENDOR" "$KVM_PRODUCT"; then   # the KVM came back meanwhile (00:25:22 on 2026-12-07): keep it
+        blue --connect "$TRACKPAD" > /dev/null; nextawake=0; log "the KVM came back during the keep-awake round: keeping the trackpad"
+      else
+        blue --unpair "$TRACKPAD"; log "nobody took the trackpad; keeping it awake"
+        for _ in 1 2 3 4 5 6; do connected || break; sleep 0.5; done; sleep 0.5
+        nextawake=$(($(date +%s) + 25))
+      fi
     else
       nextawake=0; log "another computer has the trackpad"
     fi
