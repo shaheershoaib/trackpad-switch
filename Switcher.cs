@@ -90,6 +90,45 @@ internal sealed class KeepAwake
 }
 
 /// <summary>
+/// The 15 s after a fresh pairing. On 2026-12-07 the trackpad ended its new connection to the Mac 0.36 s after it was made,
+/// and nothing paired it again until the next switch. So: once Windows has shown it connected, a reading of "not connected"
+/// that lasts over a second means it dropped, and it's paired again. Only after it has been seen connected, so a Windows
+/// that doesn't report the connection can't cause a loop. After 15 s a trackpad switched off isn't chased.
+/// </summary>
+internal sealed class Settle
+{
+    public const double Window = 15, DropAfter = 1.2;
+    public enum Result { None, Connected, Dropped, NeverConnected }
+    double pairedAt = -1, downSince = -1;
+    bool seen;
+
+    public bool Active => pairedAt >= 0;
+    public double ConnectedAfter { get; private set; }
+
+    public void Paired(double now) { pairedAt = now; downSince = -1; seen = false; }
+
+    public Result Check(double now, bool paired, bool connected)
+    {
+        if (!Active) return Result.None;
+        if (!paired) { pairedAt = -1; return Result.None; } // released meanwhile
+        if (now - pairedAt > Window) { pairedAt = -1; return seen ? Result.None : Result.NeverConnected; }
+        if (connected)
+        {
+            downSince = -1;
+            if (seen) return Result.None;
+            seen = true;
+            ConnectedAfter = now - pairedAt;
+            return Result.Connected;
+        }
+        if (!seen) return Result.None;
+        if (downSince < 0) { downSince = now; return Result.None; }
+        if (now - downSince < DropAfter) return Result.None;
+        pairedAt = -1;
+        return Result.Dropped;
+    }
+}
+
+/// <summary>
 /// Follows the KVM: when it's on this PC the trackpad is paired here; when it leaves, the trackpad is released so the
 /// computer it went to can take it (a Magic Trackpad only remembers one computer, so each swap is a fresh pairing, about 5 s).
 /// </summary>
@@ -122,6 +161,7 @@ internal sealed class Switcher(Config config)
         var clock = Stopwatch.StartNew();
         double lastTick = 0, awaySince = -1, graceUntil = 15, nextTry = 0, arrivedAt = 0, startupRelease = here ? -1 : 15;
         var awake = new KeepAwake();
+        var settle = new Settle();
 
         while (running)
         {
@@ -173,10 +213,30 @@ internal sealed class Switcher(Config config)
                     else awake.Stop();
                 }
 
+                // Just paired: make sure the connection stays (it can end right after it's made, seen on the Mac 2026-12-07).
+                if (settle.Active)
+                {
+                    var d = config.Address == 0 ? null : Bluetooth.Get(config.Address);
+                    switch (settle.Check(now, d is { Authenticated: true }, d is { Connected: true }))
+                    {
+                        case Settle.Result.Connected:
+                            Log.Write($"trackpad connected {settle.ConnectedAfter:F1} s after pairing");
+                            break;
+                        case Settle.Result.Dropped:
+                            Log.Write("the trackpad dropped right after connecting; pairing it again");
+                            if (here && wantPaired) { Release(); nextTry = 0; arrivedAt = now; }
+                            break;
+                        case Settle.Result.NeverConnected:
+                            Log.Write("Windows never showed the trackpad as connected after pairing (only noted)");
+                            break;
+                    }
+                }
+
                 // Not while the KVM is away (unless asked to by hand): the other computer is taking the trackpad.
                 if (wantPaired && (present || manual) && now >= nextTry)
                 {
-                    bool ok = Connect();
+                    bool ok = Connect(out bool fresh);
+                    if (fresh) settle.Paired(clock.Elapsed.TotalSeconds);
                     if (ok) manual = false;
                     // Retry quickly while the other computer may still be letting go, then less and less often.
                     double t = clock.Elapsed.TotalSeconds, waited = t - arrivedAt;
@@ -190,8 +250,9 @@ internal sealed class Switcher(Config config)
     }
 
     /// <summary>Make sure the trackpad is paired here. True if it is (or if it's plugged in by cable).</summary>
-    bool Connect()
+    bool Connect(out bool fresh)
     {
+        fresh = false;
         if (config.Address == 0) { SetStatus("No trackpad set up"); return true; }
         if (Usb.TrackpadOnCable) { SetStatus("Trackpad connected by cable"); return true; }
         if (Bluetooth.Get(config.Address) is { Authenticated: true }) { SetStatus("Trackpad connected to this PC"); return true; }
@@ -205,6 +266,7 @@ internal sealed class Switcher(Config config)
             Bluetooth.Pair(new BtDevice(config.Address, "", 0, false, false, false), _ => { });
             Log.Write($"trackpad paired in {sw.Elapsed.TotalSeconds:F1} s");
             SetStatus("Trackpad connected to this PC");
+            fresh = true;
             return true;
         }
         catch (InvalidOperationException ex)
@@ -246,7 +308,15 @@ internal sealed class Switcher(Config config)
         }
         Log.Write(round == 0 ? "nobody took the trackpad: keeping it awake (paired it again, releasing it in 3 s, every 25 s)"
                              : $"still nobody has the trackpad: kept it awake ({round + 1})");
-        Thread.Sleep(TimeSpan.FromSeconds(KeepAwake.HoldFor));
+        for (var hold = Stopwatch.StartNew(); hold.Elapsed.TotalSeconds < KeepAwake.HoldFor; Thread.Sleep(200))
+        {
+            if (KvmHere())
+            {
+                // Releasing now would only mean pairing it again in 5 s.
+                Log.Write("the KVM came back during the keep-awake round: keeping the trackpad");
+                return false;
+            }
+        }
         Release();
         return true;
     }

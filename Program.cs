@@ -192,6 +192,25 @@ internal static class SelfTest
         Check("keep-awake: gives up after 10 minutes, once", !k.Due(601, out bool g1) && g1 && !k.Due(602, out bool g2) && !g2);
         k.Released(700); k.Stop();
         Check("keep-awake: stops when another computer has it", !k.Due(800, out _));
+
+        // Right after pairing: the connection must stay.
+        var s = new Settle();
+        Check("settle: nothing before a pairing", s.Check(0, true, false) == Settle.Result.None);
+        s.Paired(0);
+        Check("settle: waits for the connection", s.Check(0.4, true, false) == Settle.Result.None && s.Check(0.8, true, false) == Settle.Result.None);
+        Check("settle: notes the connection once", s.Check(1.2, true, true) == Settle.Result.Connected && s.ConnectedAfter == 1.2 &&
+                                                  s.Check(1.6, true, true) == Settle.Result.None);
+        Check("settle: a blip under a second isn't a drop", s.Check(2.0, true, false) == Settle.Result.None &&
+                                                           s.Check(2.4, true, true) == Settle.Result.None);
+        Check("settle: a drop is caught", s.Check(3.0, true, false) == Settle.Result.None && s.Check(4.4, true, false) == Settle.Result.Dropped && !s.Active);
+        s.Paired(10);
+        Check("settle: never seen connected is only noted, never re-paired",
+              Enumerable.Range(1, 37).All(i => s.Check(10 + i * 0.4, true, false) == Settle.Result.None) &&
+              s.Check(25.2, true, false) == Settle.Result.NeverConnected && !s.Active);
+        s.Paired(30); s.Check(31, true, true);
+        Check("settle: after 15 s a switched-off trackpad isn't chased", s.Check(45.5, true, false) == Settle.Result.None && !s.Active);
+        s.Paired(50);
+        Check("settle: stops if it was released meanwhile", s.Check(51, false, false) == Settle.Result.None && !s.Active);
         Console.WriteLine(failed + " failed");
         return failed;
     }
