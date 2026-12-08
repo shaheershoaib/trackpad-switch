@@ -67,8 +67,7 @@ to the other computer. The computers never talk to each other, and no data leave
 
 If the KVM goes to a computer that can't take the trackpad (it's off, asleep or restarting), a released trackpad would stop
 answering after about a minute. So the computer that released it checks 25 s later: if it can pair it again, nobody took it,
-and it releases it again 3 s later. It keeps that up every 25 s, for up to 10 minutes, until another computer has it. (Windows
-app for now.)
+and it releases it again 3 s later. It keeps that up every 25 s, for as long as the KVM is away, until another computer has it.
 
 The Windows app uses Windows' own Bluetooth functions. The Mac script uses [blueutil](https://github.com/toy/blueutil) from
 inside a small app, so macOS has something to give Bluetooth access to. Both only ever pair or unpair the trackpad you chose.

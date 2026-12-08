@@ -83,6 +83,21 @@ internal static class Bluetooth
         log(s == 0 ? "input service enabled" : $"input service: {Describe(s)}"); // "already enabled" is fine
     }
 
+    /// <summary>
+    /// Whether Windows has a Bluetooth adapter at all. On 2026-12-07 the PC's adapter dropped off after a crash and every
+    /// pair failed at once with 259 ("No more data is available") for hours; this tells that apart from a trackpad that
+    /// doesn't answer.
+    /// </summary>
+    public static bool RadioPresent()
+    {
+        var p = new FindRadioParams { dwSize = Marshal.SizeOf<FindRadioParams>() };
+        IntPtr find = BluetoothFindFirstRadio(ref p, out IntPtr radio);
+        if (find == IntPtr.Zero) return false;
+        CloseHandle(radio);
+        BluetoothFindRadioClose(find);
+        return true;
+    }
+
     /// <summary>The state Windows has for one device, without searching. Null if Windows doesn't know it.</summary>
     public static BtDevice? Get(ulong address)
     {
@@ -158,4 +173,8 @@ internal static class Bluetooth
     [DllImport(Dll, CharSet = CharSet.Unicode)] static extern uint BluetoothAuthenticateDeviceEx(IntPtr hwnd, IntPtr radio, ref DeviceInfo i, IntPtr oob, int requirements);
     [DllImport(Dll, CharSet = CharSet.Unicode)] static extern uint BluetoothSetServiceState(IntPtr radio, ref DeviceInfo i, ref Guid service, uint flags);
     [DllImport(Dll)] static extern uint BluetoothRemoveDevice(ref ulong address);
+    [StructLayout(LayoutKind.Sequential)] struct FindRadioParams { public int dwSize; }
+    [DllImport(Dll, SetLastError = true)] static extern IntPtr BluetoothFindFirstRadio(ref FindRadioParams p, out IntPtr radio);
+    [DllImport(Dll)] static extern bool BluetoothFindRadioClose(IntPtr find);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 }

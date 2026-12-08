@@ -62,12 +62,13 @@ internal sealed class Config
 /// When to check that a released trackpad was taken. A released trackpad that nobody pairs stops answering between 33 s and
 /// 64 s later, until it's woken by hand. That happens when the KVM goes to a computer that can't take it (off, asleep,
 /// restarting, or a Mac whose WindowServer just crashed). So 25 s after releasing it, this PC tries to pair it again; if that
-/// works nobody had it: hold it 3 s, release it, and repeat every 25 s for up to 10 minutes. A failed pair means another
-/// computer has it: stop. No network needed.
+/// works nobody had it: hold it 3 s, release it, and repeat every 25 s for as long as the KVM is away (no time limit since
+/// 2026-12-07: after a 10-minute limit the trackpad fell asleep on the Mac's side). A failed pair means another computer has
+/// it: stop. No network needed.
 /// </summary>
 internal sealed class KeepAwake
 {
-    public const double FirstAfter = 25, Every = 25, GiveUpAfter = 600, HoldFor = 3;
+    public const double FirstAfter = 25, Every = 25, HoldFor = 3;
     double releasedAt = -1, next;
 
     public bool Active => releasedAt >= 0;
@@ -79,14 +80,8 @@ internal sealed class KeepAwake
     public void KeptAwake(double now) { next = now + Every; Count++; }
     public void Stop() => releasedAt = -1;
 
-    /// <summary>Whether a round is due. gaveUp is true once, when the 10 minutes run out.</summary>
-    public bool Due(double now, out bool gaveUp)
-    {
-        gaveUp = false;
-        if (!Active) return false;
-        if (now - releasedAt > GiveUpAfter) { Stop(); gaveUp = true; return false; }
-        return now >= next;
-    }
+    /// <summary>Whether a round is due.</summary>
+    public bool Due(double now) => Active && now >= next;
 }
 
 /// <summary>
@@ -138,6 +133,8 @@ internal sealed class Switcher(Config config)
     volatile int request; // 1 = connect now, 2 = release now
 
     public event Action<string>? StatusChanged;
+    /// <summary>Something the user has to act on (shown as a notification).</summary>
+    public event Action<string>? Notice;
     public string Status { get; private set; } = "Starting…";
 
     public bool Automatic { get => automatic; set { automatic = value; Log.Write("automatic switching " + (value ? "on" : "off")); } }
@@ -162,6 +159,7 @@ internal sealed class Switcher(Config config)
         double lastTick = 0, awaySince = -1, graceUntil = 15, nextTry = 0, arrivedAt = 0, startupRelease = here ? -1 : 15;
         var awake = new KeepAwake();
         var settle = new Settle();
+        bool hasRadio = true;
 
         while (running)
         {
@@ -204,10 +202,31 @@ internal sealed class Switcher(Config config)
                     }
                 }
 
+                // No Bluetooth adapter at all (it dropped off after a crash on 2026-12-07): nothing can pair, so say why once
+                // instead of failing every half second, and wait for it to come back.
+                bool radio = Bluetooth.RadioPresent();
+                if (radio != hasRadio)
+                {
+                    hasRadio = radio;
+                    if (!radio)
+                    {
+                        Log.Write("this PC's Bluetooth adapter is missing (Windows doesn't see it): nothing can pair until it's back. " +
+                                  "A full power-off (shut down, power supply off for 30 s) usually brings it back");
+                        SetStatus("Bluetooth adapter missing: shut down and switch the power off");
+                        Notice?.Invoke("This PC's Bluetooth adapter is missing, so the trackpad and keyboard can't connect. " +
+                                       "Shut down, switch the power supply off for 30 seconds, then turn the PC back on.");
+                    }
+                    else
+                    {
+                        Log.Write("the Bluetooth adapter is back");
+                        SetStatus(here ? "Connecting the trackpad…" : "KVM is on another computer");
+                        nextTry = 0; arrivedAt = now;
+                    }
+                }
+                if (!radio) continue; // (lastTick is set in the finally below)
+
                 // The KVM went to a computer that hasn't taken the trackpad (off, asleep, crashed): keep it from going deaf.
-                bool due = awake.Due(now, out bool gaveUp);
-                if (gaveUp) Log.Write($"kept the trackpad awake for {KeepAwake.GiveUpAfter / 60:0} minutes and nobody took it; leaving it released");
-                if (due && !here && !present && automatic && !manual)
+                if (awake.Due(now) && !here && !present && automatic && !manual)
                 {
                     if (KeepAwakeOnce(awake.Count)) awake.KeptAwake(clock.Elapsed.TotalSeconds);
                     else awake.Stop();
@@ -245,7 +264,7 @@ internal sealed class Switcher(Config config)
                 }
             }
             catch (Exception ex) { Log.Write("error: " + ex.Message); }
-            lastTick = clock.Elapsed.TotalSeconds; // after the work, so slow Bluetooth calls don't look like a sleep
+            finally { lastTick = clock.Elapsed.TotalSeconds; } // after the work, so slow Bluetooth calls don't look like a sleep
         }
     }
 

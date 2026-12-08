@@ -49,6 +49,7 @@ internal sealed class TrayApp : ApplicationContext
             var text = "Trackpad Switch: " + s;
             tray.Text = text[..Math.Min(63, text.Length)];
         }, null);
+        switcher.Notice += s => ui.Post(_ => tray.ShowBalloonTip(15000, "Trackpad Switch", s, ToolTipIcon.Warning), null);
 
         OnSignal(Installer.ExitEvent, () => { Log.Write("asked to exit by another copy (an upgrade or the uninstaller)"); ExitThread(); });
         OnSignal(Installer.ShowSetupEvent, ShowSetup);

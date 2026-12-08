@@ -183,15 +183,17 @@ internal static class SelfTest
 
         // Keeping a released trackpad awake until another computer takes it.
         var k = new KeepAwake();
-        Check("keep-awake: nothing before a release", !k.Due(100, out _));
+        Check("keep-awake: nothing before a release", !k.Due(100));
         k.Released(0);
-        Check("keep-awake: not in the first 25 s", !k.Due(24.6, out _));
-        Check("keep-awake: tries at 25 s", k.Due(25, out _));
+        Check("keep-awake: not in the first 25 s", !k.Due(24.6));
+        Check("keep-awake: tries at 25 s", k.Due(25));
         k.KeptAwake(33);
-        Check("keep-awake: then every 25 s", !k.Due(57.9, out _) && k.Due(58, out _) && k.Count == 1);
-        Check("keep-awake: gives up after 10 minutes, once", !k.Due(601, out bool g1) && g1 && !k.Due(602, out bool g2) && !g2);
-        k.Released(700); k.Stop();
-        Check("keep-awake: stops when another computer has it", !k.Due(800, out _));
+        Check("keep-awake: then every 25 s", !k.Due(57.9) && k.Due(58) && k.Count == 1);
+        k.KeptAwake(3600);
+        Check("keep-awake: no time limit (still going after an hour)", !k.Due(3624) && k.Due(3625) && k.Active);
+        k.Released(4000); k.Stop();
+        Check("keep-awake: stops when another computer has it", !k.Due(4100));
+        Console.WriteLine($"      (this PC has a Bluetooth adapter: {(Bluetooth.RadioPresent() ? "yes" : "no")})");
 
         // Right after pairing: the connection must stay.
         var s = new Settle();
