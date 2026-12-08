@@ -83,7 +83,7 @@ check "then lets go of it"                      '[ ! -f "$SIM/connected" ] && [ 
 mkdir "$BT_LOCK"; touch -t 202001010000 "$BT_LOCK"; touch "$SIM/kvm"; tick 1
 check "a lock left by a killed tick is ignored" '[ -f "$SIM/connected" ] && [ ! -d "$BT_LOCK" ]'
 
-# Keep-awake: a released trackpad nobody takes is paired again 25 s later, held 3 s and let go, for up to 10 minutes.
+# Keep-awake: a released trackpad nobody takes is paired again 25 s later, held 3 s and let go, while the KVM is away.
 touch "$SIM/kvm"; tick 1; rm "$SIM/kvm"; tick 2; : > "$SIM/calls"; tick 2
 check "released: waits 25 s before checking on it" '! grep -q -- "--pair" "$SIM/calls"'
 setstate nextawake 1; tick 1
@@ -92,7 +92,7 @@ check "and checks again 25 s later"             '[ $(sed -n "s/^nextawake=//p" "
 touch "$SIM/pc-has-it"; setstate nextawake 1; tick 1
 check "another computer has it: stops"          'grep -q "another computer has the trackpad" "$D/log.txt" && grep -qx "nextawake=0" "$D/state"'
 rm "$SIM/pc-has-it"; touch "$SIM/kvm"; tick 1; rm "$SIM/kvm"; tick 2; setstate nextawake 1; setstate awakeend 1000; : > "$SIM/calls"; tick 1
-check "stops after 10 minutes"                  '! grep -q -- "--pair" "$SIM/calls" && grep -q "after 10 minutes" "$D/log.txt"'
+check "keeps it awake past 10 minutes"          'grep -q -- "^--pair aa-bb-cc-dd-ee-ff locked" "$SIM/calls" && ! grep -q "after 10 minutes" "$D/log.txt"'
 touch "$SIM/kvm"; tick 1; rm "$SIM/kvm"; tick 2; touch "$SIM/kvm"; tick 1
 check "KVM back: stops keeping it awake"        '[ -f "$SIM/connected" ] && grep -qx "nextawake=0" "$D/state"'
 # 2026-12-07 00:25:22: the KVM came back in the middle of a round; the round let go and the trackpad had to be paired again.

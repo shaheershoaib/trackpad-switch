@@ -22,7 +22,7 @@ cat > "$1" <<'TICK'
 # Called about once a second by Trackpad Switch.app.
 DIR="$HOME/Library/Application Support/TrackpadSwitch"
 . "$DIR/config"   # TRACKPAD, KVM_VENDOR, KVM_PRODUCT, BLUEUTIL
-here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0; nextawake=0; awakeend=0; settle=0
+here=unknown; away=0; want=0; last=0; grace=0; tries=0; next=0; nextawake=0; settle=0
 [ -f "$DIR/state" ] && . "$DIR/state"
 now=$(date +%s)
 
@@ -80,16 +80,16 @@ else
     # undoes it, and macOS reconnects the trackpad here. So keep the lock until then.
     for _ in 1 2 3 4 5 6; do connected || break; sleep 0.5; done; sleep 0.5
     unlock
-    nextawake=$((now + 25)); awakeend=$((now + 600))
+    nextawake=$((now + 25))
   fi
 fi
 
 # A released trackpad that nobody takes stops answering after 33-64 s (the KVM went to a computer that's off, asleep,
 # restarting or crashed). So 25 s after the release, try to pair it once: if that works nobody had it, so hold it 3 s, let it
-# go again, and repeat for up to 10 minutes. If it fails, another computer has it. Stops at once if the KVM comes back.
+# go again, and repeat for as long as the KVM is away (a 10-minute limit let it fall asleep during a long stay on a PC at its
+# sign-in screen, 2026-12-07 19:50). If it fails, another computer has it. Stops at once if the KVM comes back.
 if [ "$nextawake" -gt 0 ] && [ $present = 0 ] && [ "$now" -ge "$nextawake" ]; then
-  if [ "$now" -ge "$awakeend" ]; then nextawake=0; log "stopped keeping the trackpad awake after 10 minutes"
-  elif lock 3; then
+  if lock 3; then
     if blue --pair "$TRACKPAD" > /dev/null; then
       sleep 3
       usb=$(ioreg -p IOUSB -l -w0)
@@ -136,8 +136,8 @@ if [ "$want" = 1 ] && [ $present = 1 ] && [ "$now" -ge "$next" ]; then   # never
   fi
 fi
 
-printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\nnextawake=%s\nawakeend=%s\nsettle=%s\n' \
-  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" "$nextawake" "$awakeend" "$settle" > "$DIR/state"
+printf 'here=%s\naway=%s\nwant=%s\nlast=%s\ngrace=%s\ntries=%s\nnext=%s\nnextawake=%s\nsettle=%s\n' \
+  "$here" "$away" "$want" "$(date +%s)" "$grace" "$tries" "$next" "$nextawake" "$settle" > "$DIR/state"
 TICK
 chmod +x "$1"
 }
