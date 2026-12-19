@@ -7,8 +7,8 @@ namespace TrackpadSwitch;
 /// <summary>Per-user install: no admin rights, no installer framework. The exe copies itself into place.</summary>
 internal static class Installer
 {
-    public const string RepoUrl = "https://github.com/shaheershoaib/trackpad-switch";
-    public const string MacScriptUrl = "https://raw.githubusercontent.com/shaheershoaib/trackpad-switch/main/mac/install.sh";
+    public const string RepoUrl = "https://github.com/shaheershoaib/TrackpadSwitch";
+    public const string MacScriptUrl = "https://raw.githubusercontent.com/shaheershoaib/TrackpadSwitch/main/mac/install.sh";
     public const string DriverUrl = "https://github.com/vitoplantamura/MagicTrackpad2ForWindows/releases";
     public const string ExitEvent = @"Local\TrackpadSwitch.Exit", ShowSetupEvent = @"Local\TrackpadSwitch.ShowSetup", MutexName = @"Local\TrackpadSwitch";
 

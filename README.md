@@ -23,8 +23,8 @@ by hand or moving a cable. Trackpad Switch does the re-pairing for you every tim
 
 1. Unplug the trackpad's cable. If it's paired with your Mac, remove it there (*System Settings → Bluetooth → ⓘ → Forget
    This Device*), then turn the trackpad off and on.
-2. Download and run **[TrackpadSwitch.exe](https://github.com/shaheershoaib/trackpad-switch/releases/latest/download/TrackpadSwitch.exe)**
-   ([ARM version](https://github.com/shaheershoaib/trackpad-switch/releases/latest/download/TrackpadSwitch-arm64.exe)).
+2. Download and run **[TrackpadSwitch.exe](https://github.com/shaheershoaib/TrackpadSwitch/releases/latest/download/TrackpadSwitch.exe)**
+   ([ARM version](https://github.com/shaheershoaib/TrackpadSwitch/releases/latest/download/TrackpadSwitch-arm64.exe)).
 3. The setup window finds your trackpad, then asks you to switch your KVM away and back so it can recognise it.
 4. Copy the command it shows for your Mac, then click **Install and start**.
 
@@ -54,8 +54,8 @@ Not tested yet: a MacBook with its lid closed, Lightning trackpads, and sharing 
 
 | | PC | Mac |
 |---|---|---|
-| Update | Run the latest `TrackpadSwitch.exe` | `bash -c "$(curl -fsSL https://raw.githubusercontent.com/shaheershoaib/trackpad-switch/main/mac/install.sh)"` |
-| Uninstall | *Settings → Apps → Installed apps* | `bash -c "$(curl -fsSL https://raw.githubusercontent.com/shaheershoaib/trackpad-switch/main/mac/install.sh)" trackpad-switch uninstall` |
+| Update | Run the latest `TrackpadSwitch.exe` | `bash -c "$(curl -fsSL https://raw.githubusercontent.com/shaheershoaib/TrackpadSwitch/main/mac/install.sh)"` |
+| Uninstall | *Settings → Apps → Installed apps* | `bash -c "$(curl -fsSL https://raw.githubusercontent.com/shaheershoaib/TrackpadSwitch/main/mac/install.sh)" trackpad-switch uninstall` |
 
 Updates keep your settings.
 
@@ -77,7 +77,7 @@ inside a small app, so macOS has something to give Bluetooth access to. Both onl
 With the [.NET 9 SDK](https://dotnet.microsoft.com/download) on Windows:
 
 ```powershell
-git clone https://github.com/shaheershoaib/trackpad-switch
+git clone https://github.com/shaheershoaib/TrackpadSwitch
 cd trackpad-switch
 dotnet publish -c Release -r win-x64 -o out   # -> out\TrackpadSwitch.exe
 ```
